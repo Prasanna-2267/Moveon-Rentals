@@ -1,11 +1,14 @@
 import { MobileNavigation } from './MobileNavigation';
 import { Link } from 'react-router-dom';
-import { useLocationContext } from '../context/locationContextStore';
+import { useLocationPicker } from '../context/locationContextStore';
+import { CityLandmarkIcon } from './icons/CityLandmarkIcons';
+import { readDemoProfile } from '../services/demoCheckout';
 
 export type ActiveNavSection =
   | 'home'
   | 'browse'
   | 'details'
+  | 'rentals'
   | 'list'
   | 'events'
   | 'about'
@@ -17,7 +20,8 @@ export interface NavbarProps {
 }
 
 export function Navbar({ activeSection, variant = 'solid' }: NavbarProps) {
-  const { selectedCity, openLocationModal } = useLocationContext();
+  const { label, icon, openLocationModal } = useLocationPicker();
+  const signedIn = Boolean(readDemoProfile());
 
   const isExploreActive = activeSection === 'browse' || activeSection === 'details';
   const isAboutActive = activeSection === 'about';
@@ -55,10 +59,10 @@ export function Navbar({ activeSection, variant = 'solid' }: NavbarProps) {
           <button
             type="button"
             onClick={openLocationModal}
-            aria-label={`Change selected city (currently ${selectedCity})`}
+            aria-label={label ? `Change selected city (currently ${label})` : 'Choose a city'}
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/10 border border-white/20 text-white text-[12px] hover:bg-white/15 transition-colors duration-state-change max-w-[130px] sm:max-w-[155px]"
           >
-            <svg
+            {icon ? <CityLandmarkIcon landmarkId={icon} active className="size-5 shrink-0" /> : <svg
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
@@ -70,9 +74,9 @@ export function Navbar({ activeSection, variant = 'solid' }: NavbarProps) {
             >
               <path d="M12 21s-6-5.686-6-10a6 6 0 1 1 12 0c0 4.314-6 10-6 10Z" />
               <circle cx="12" cy="11" r="2.25" />
-            </svg>
+            </svg>}
             <span className="text-[12px] font-medium text-white truncate" data-design-text-token="label-lg">
-              {selectedCity}
+              {label || 'Choose city'}
             </span>
             <svg
               viewBox="0 0 24 24"
@@ -191,10 +195,11 @@ export function Navbar({ activeSection, variant = 'solid' }: NavbarProps) {
           </Link>
 
           <Link
-            to="/login"
+            to={signedIn ? '/my-rentals' : '/login'}
+            aria-current={activeSection === 'rentals' ? 'page' : undefined}
             className="px-2 py-1.5 text-[12.5px] font-medium text-white/90 hover:text-white transition-colors duration-state-change whitespace-nowrap"
           >
-            <span data-design-text-token="label-lg">Sign In</span>
+            <span data-design-text-token="label-lg">{signedIn ? 'My Rentals' : 'Sign In'}</span>
           </Link>
 
           <Link

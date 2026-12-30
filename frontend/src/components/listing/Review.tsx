@@ -2,6 +2,8 @@ import { consentKeys } from '../../../../shared/listingValidation';
 import { caption, consentLabels, type Section } from './model';
 import type { Attachment } from './attachments';
 import type { FieldProps } from './Fields';
+import { useDirectory } from '../../services/directory';
+import { equipmentInfo } from '../../services/equipment';
 
 function display(value: unknown, type: string) {
   if (Array.isArray(value)) return value.map(caption).join(', ') || 'None selected';
@@ -27,6 +29,7 @@ export function Review({
   items: Attachment[];
   edit: (i: number) => void;
 }) {
+  const directory = useDirectory();
   return (
     <>
       <h3>Check your details</h3>
@@ -46,7 +49,9 @@ export function Review({
                 return value == null ? null : (
                   <div key={field.path}>
                     <dt>{field.label}</dt>
-                    <dd>{display(value, field.type)}</dd>
+                    <dd>{field.path === 'vehicle.equipment' && Array.isArray(value)
+                      ? value.map((key) => equipmentInfo(String(key), directory?.equipment).label).join(', ') || 'None selected'
+                      : display(value, field.type)}</dd>
                   </div>
                 );
               })}
@@ -75,7 +80,7 @@ export function Review({
           .filter((i) => i.kind === 'documents')
           .map((i) => (
             <p key={i.id}>
-              {i.existing ? i.file.name : caption(i.document_type) + ' ' + i.file.name + ' ' + i.expiry}
+              {[i.document_type && caption(i.document_type), i.file.name, i.expiry].filter(Boolean).join(' · ')}
             </p>
           ))}
       </section>
@@ -97,11 +102,13 @@ export function Review({
                   name={path}
                   type="checkbox"
                   checked={answers[path] === 'yes'}
+                  aria-invalid={Boolean(errors[path])}
+                  aria-describedby={errors[path] ? path + '-error' : undefined}
                   onChange={(e) => set(path, e.target.checked ? 'yes' : 'no')}
                 />
                 {consentLabels[key]}
               </label>
-              {errors[path] && <span className="lv-error">{errors[path]}</span>}
+              {errors[path] && <span className="lv-error" id={path + '-error'}>Check this declaration before submitting.</span>}
             </div>
           );
         })}

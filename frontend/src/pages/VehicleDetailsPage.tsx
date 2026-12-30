@@ -1,368 +1,249 @@
-import { EnquiryForm } from '../components/EnquiryForm';
-import { useEffect, useState } from 'react';
+import { ArrowLeft, ArrowRight, BadgeCheck, CalendarDays, Camera, ChevronLeft, ChevronRight, MapPin, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { Navbar } from '../components/Navbar';
 import { Footer } from '../components/Footer';
+import { Navbar } from '../components/Navbar';
+import { VehicleBookingCard } from '../components/VehicleBookingCard';
 import { useCatalogue, type Rental } from '../services/catalogue';
+import { useDirectory } from '../services/directory';
+import { groupedEquipment } from '../services/equipment';
+
+const sectionStyle = 'rounded-2xl border border-outline-variant bg-white p-4 sm:p-6';
+const headingStyle = 'font-headline text-title-lg text-on-surface';
 
 export function VehicleDetailsPage() {
-  const {items: VEHICLES, message} = useCatalogue();
+  const { items, message } = useCatalogue();
   const { id } = useParams<{ id: string }>();
-  const selected = VEHICLES.find(v => v.id === id);
+  const selected = items.find((vehicle) => vehicle.id === id);
+  useEffect(() => {
+    if (!selected) return;
+    try {
+      let visitor = localStorage.getItem('moveon-visitor');
+      if (!visitor) { visitor = crypto.randomUUID(); localStorage.setItem('moveon-visitor', visitor); }
+      void fetch('/api/vehicles/' + selected.id + '/visit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ visitor }) }).catch(() => {});
+    } catch { /* Browsing remains available when browser storage is disabled. */ }
+  }, [selected]);
+
   if (!selected) {
     return <>
       <Navbar activeSection="details" />
-      <main className="p-8">
-        {message || 'This vehicle is unavailable.'} <Link to="/browse">Browse rentals</Link>
+      <main className="mx-auto max-w-5xl px-4 py-12">
+        <p>{message || 'This vehicle is unavailable.'}</p>
+        <Link to="/browse" className="mt-3 inline-flex text-sm font-semibold text-primary underline">Browse rentals</Link>
       </main>
       <Footer />
     </>;
   }
-  return <VehicleDetailsContent key={selected.id} vehicle={selected} vehicles={VEHICLES} />;
+
+  return <VehicleDetailsContent key={selected.id} vehicle={selected} vehicles={items} />;
 }
 
-function VehicleDetailsContent({vehicle, vehicles}: { vehicle: Rental; vehicles: Rental[] }) {
-  const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
-
-  useEffect(() => {
-    document.title = `${vehicle.title} — Vehicle Details | Moveon`;
-  }, [vehicle.title]);
-  const similarVehicles = vehicles.filter(v=>v.id!==vehicle.id && v.city===vehicle.city).slice(0,3);
+function VehicleGallery({ vehicle }: { vehicle: Rental }) {
+  const [selected, setSelected] = useState(0);
+  const dialog = useRef<HTMLDialogElement>(null);
   const photos = vehicle.gallery;
 
+  if (!photos.length) return (
+    <div className="grid aspect-video place-content-center place-items-center gap-2 rounded-2xl border border-outline-variant bg-surface-low text-sm text-on-surface-variant">
+      <Camera size={24} aria-hidden="true" />
+      <p>No photos available</p>
+    </div>
+  );
+
+  function showPhoto(index: number) {
+    setSelected(index);
+    dialog.current?.showModal();
+  }
+  function stepPhoto(direction: number) {
+    setSelected((index) => (index + direction + photos.length) % photos.length);
+  }
+
   return (
-    <div className="min-h-screen flex flex-col bg-surface text-on-surface font-body antialiased pb-24 lg:pb-0">
-      <Navbar activeSection="details" />
-
-      <main className="flex-1 max-w-[1120px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8">
-        {/* Breadcrumb & Title Header */}
-        <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-label-sm text-on-surface-variant mb-3">
-          <Link to="/" className="hover:text-primary">
-            <span data-design-text-token="label-sm">Home</span>
-          </Link>
-          <span aria-hidden="true">/</span>
-          <Link to="/browse" className="hover:text-primary">
-            <span data-design-text-token="label-sm">Rentals</span>
-          </Link>
-          <span aria-hidden="true">/</span>
-          <span className="text-on-surface" data-design-text-token="label-sm">
-            {vehicle.title}
-          </span>
-        </nav>
-
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-5">
-          <div>
-            <div className="flex flex-wrap items-center gap-2.5 mb-2">
-              <span
-                className="px-3 py-1 rounded-full bg-surface-low border border-outline-variant text-label-sm text-on-surface"
-                data-design-text-token="label-sm"
-              >
-                {vehicle.type}
-              </span>
-              <span
-                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-label-sm ${
-                  vehicle.availableFrom.startsWith('Unavailable')
-                    ? 'bg-accent-container text-on-accent-container'
-                    : 'bg-success-container text-on-success-container'
-                }`}
-                data-design-text-token="label-sm"
-              >
-                <span className="material-symbols-outlined text-label-sm" aria-hidden="true">
-                  {vehicle.availableFrom.startsWith('Unavailable') ? 'event_busy' : 'check_circle'}
-                </span>
-                {vehicle.availableFrom}
-              </span>
-            </div>
-            <h1 className="font-headline text-headline-lg-mobile lg:text-headline-lg text-on-surface" data-design-text-token="headline-lg">
-              {vehicle.title}
-            </h1>
-            <p className="flex items-center gap-1.5 text-body-md text-on-surface-variant mt-1">
-              <span className="material-symbols-outlined text-title-md text-primary" aria-hidden="true">
-                location_on
-              </span>
-              <span data-design-text-token="body-md">{vehicle.locationDetail}</span>
-            </p>
-          </div>
-        </div>
-
-        <section aria-label="Vehicle photos" className="relative grid md:grid-cols-4 gap-2.5 rounded-xl overflow-hidden mb-8">
-          {photos.slice(0,5).map((photo,i)=>(
-            <button type="button" key={photo.src} onClick={()=>setLightboxIdx(i)}
-              className={'w-full aspect-[4/3] md:aspect-auto bg-surface-container '+(
-                photos.length===1?'md:col-span-4 md:h-[380px]':
-                photos.length===2||i===0?'md:col-span-2 md:row-span-2 md:h-[380px]':
-                photos.length===3||photos.length===4&&i===1?'md:col-span-2 md:h-[185px]':'md:h-[185px]')}>
-              <img src={photo.src} alt={photo.alt} className="w-full h-full object-cover" />
-            </button>
+    <section aria-label="Vehicle photos" className="min-w-0">
+      <div className="relative aspect-[4/3] overflow-hidden rounded-2xl bg-surface-container sm:aspect-[16/10]">
+        <button type="button" aria-label="Open cover photo" onClick={() => showPhoto(0)}
+          className="block size-full focus-visible:outline focus-visible:-outline-offset-4 focus-visible:outline-white">
+          <img src={photos[0].src} alt={photos[0].alt} className="size-full object-cover" />
+        </button>
+        {photos.length > 1 && (
+          <button type="button" onClick={() => showPhoto(0)}
+            className="absolute bottom-3 right-3 inline-flex items-center gap-2 rounded-full bg-white px-3 py-2 text-xs font-semibold text-primary shadow-sm hover:bg-surface-low">
+            <Camera size={15} aria-hidden="true" /> View all photos
+          </button>
+        )}
+      </div>
+      {photos.length > 1 && (
+        <ul className="mt-2.5 flex list-none gap-2">
+          {photos.slice(1, 5).map((photo, index) => (
+            <li key={photo.src} className="min-w-0 flex-1 max-w-28">
+              <button type="button" aria-label={`Open vehicle photo ${index + 2}`} onClick={() => showPhoto(index + 1)}
+                className="block aspect-video w-full overflow-hidden rounded-lg bg-surface-container focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
+                <img src={photo.src} alt={photo.alt} className="size-full object-cover" />
+              </button>
+            </li>
           ))}
-          <button type="button" onClick={() => setLightboxIdx(0)}
-              className="absolute bottom-3 right-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-surface text-on-surface border border-outline-variant shadow-sm text-label-sm hover:bg-surface-low"
-            >
-              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                photo_library
-              </span>
-              <span data-design-text-token="label-sm">View all photos</span>
-            </button>
-        </section>
+        </ul>
+      )}
+      <dialog ref={dialog} aria-label="Vehicle photo gallery"
+        className="m-auto w-[calc(100%-2rem)] max-w-5xl rounded-2xl bg-on-surface p-4 text-white backdrop:bg-black/75"
+        onKeyDown={(event) => {
+          if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+            event.preventDefault();
+            stepPhoto(event.key === 'ArrowRight' ? 1 : -1);
+          }
+        }}>
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <p className="text-sm" aria-live="polite">Photo {selected + 1} of {photos.length}</p>
+          <button type="button" aria-label="Close gallery" className="grid size-9 place-items-center rounded-full bg-white/15"
+            onClick={() => dialog.current?.close()}><X size={18} aria-hidden="true" /></button>
+        </div>
+        {selected < photos.length && <img src={photos[selected].src} alt={photos[selected].alt} className="mx-auto max-h-[70vh] max-w-full rounded-xl object-contain" />}
+        {photos.length > 1 && (
+          <div className="mt-3 flex justify-center gap-3">
+            <button type="button" aria-label="Previous photo" className="rounded-full bg-white/15 p-2" onClick={() => stepPhoto(-1)}><ChevronLeft aria-hidden="true" size={18} /></button>
+            <button type="button" aria-label="Next photo" className="rounded-full bg-white/15 p-2" onClick={() => stepPhoto(1)}><ChevronRight aria-hidden="true" size={18} /></button>
+          </div>
+        )}
+      </dialog>
+    </section>
+  );
+}
 
-        {/* Main Content + Sticky Enquiry Card */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-          <div className="lg:col-span-8 flex flex-col gap-8">
-            {/* Vehicle Overview */}
-            <section className="flex flex-col gap-3.5 pb-6 border-b border-outline-variant">
-              <h2 className="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">
-                Vehicle Overview
-              </h2>
-              <p className="text-body-lg text-on-surface-variant text-pretty" data-design-text-token="body-lg">
-                {vehicle.overview}
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-                <div className="bg-surface-low rounded-lg p-3.5 sm:p-4 border border-outline-variant">
-                  <p className="text-label-sm text-on-surface-variant" data-design-text-token="label-sm">
-                    Dimensions
-                  </p>
-                  <p className="font-title text-title-md text-on-surface mt-1" data-design-text-token="title-md">
-                    {vehicle.dimensions}
-                  </p>
-                </div>
-                <div className="bg-surface-low rounded-lg p-3.5 sm:p-4 border border-outline-variant">
-                  <p className="text-label-sm text-on-surface-variant" data-design-text-token="label-sm">
-                    Condition
-                  </p>
-                  <p className="font-title text-title-md text-on-surface mt-1" data-design-text-token="title-md">
-                    {vehicle.condition}
-                  </p>
-                </div>
-                <div className="bg-surface-low rounded-lg p-3.5 sm:p-4 border border-outline-variant">
-                  <p className="text-label-sm text-on-surface-variant" data-design-text-token="label-sm">
-                    Suitable Business
-                  </p>
-                  <p className="font-title text-title-md text-on-surface mt-1" data-design-text-token="title-md">
-                    {vehicle.suitableBusiness}
-                  </p>
-                </div>
-              </div>
+export function VehicleDetailsContent({ vehicle, vehicles, preview = false }: { vehicle: Rental; vehicles: Rental[]; preview?: boolean }) {
+  const directory = useDirectory();
+  const equipment = groupedEquipment(vehicle.equipmentKeys, directory?.equipment);
+  const similarVehicles = vehicles.filter((item) => item.id !== vehicle.id && item.city === vehicle.city).slice(0, 3);
+  const Content = preview ? 'div' : 'main';
+
+  useEffect(() => {
+    if (!preview) document.title = `${vehicle.title} | Moveon Motors`;
+  }, [vehicle.title, preview]);
+
+  return (
+    <div className={`bg-surface-low font-body text-on-surface ${preview ? '' : 'min-h-screen pb-20 lg:pb-0'}`}>
+      {!preview && <Navbar activeSection="details" />}
+      <Content className="mx-auto max-w-[1200px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+        {!preview && (
+          <nav aria-label="Breadcrumb" className="mb-5 flex flex-wrap items-center gap-2 text-sm text-on-surface-variant">
+            <Link to="/browse" className="inline-flex items-center gap-1.5 font-semibold text-primary hover:underline">
+              <ArrowLeft aria-hidden="true" size={15} /> Explore rentals
+            </Link>
+            <span aria-hidden="true">/</span>
+            <span aria-current="page" className="break-words">{vehicle.title}</span>
+          </nav>
+        )}
+        <header className="mb-5 sm:mb-6">
+          <div className="mb-2 flex flex-wrap items-center gap-2.5 text-xs font-medium text-primary">
+            <span className="rounded-full border border-outline-variant bg-white px-3 py-1">{vehicle.type}</span>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-success-container px-3 py-1 text-on-success-container">
+              <BadgeCheck aria-hidden="true" size={15} /> Verified
+            </span>
+          </div>
+          <h1 className="break-words font-headline text-headline-lg-mobile lg:text-headline-lg">{vehicle.title}</h1>
+          <p className="mt-2 flex items-center gap-1.5 text-body-md text-on-surface-variant">
+            <MapPin size={16} aria-hidden="true" className="shrink-0 text-primary" />{vehicle.locationDetail}
+          </p>
+        </header>
+
+        <div className="grid min-w-0 gap-4 sm:gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(300px,22rem)] lg:items-start">
+          <div className="min-w-0 lg:col-start-1 lg:row-start-1"><VehicleGallery vehicle={vehicle} /></div>
+          <div className="min-w-0 lg:sticky lg:top-24 lg:col-start-2 lg:row-start-1 lg:row-span-2">
+            <VehicleBookingCard vehicle={vehicle} preview={preview} />
+          </div>
+          <div className="grid min-w-0 gap-4 sm:gap-5 lg:col-start-1 lg:row-start-2">
+            <section className={sectionStyle}>
+              <h2 className={headingStyle}>Vehicle Overview</h2>
+              {vehicle.highlights && vehicle.highlights !== vehicle.overview && (
+                <p className="mt-2 text-body-md font-semibold text-primary [overflow-wrap:anywhere]">{vehicle.highlights}</p>
+              )}
+              <p className="mt-2 whitespace-pre-line text-body-md leading-relaxed text-on-surface-variant [overflow-wrap:anywhere]">{vehicle.overview}</p>
+              <dl className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {vehicle.listingFacts.map(({ label, value }) => (
+                  <div key={label} className="min-w-0 rounded-xl bg-surface-low px-3 py-3">
+                    <dt className="text-label-sm text-on-surface-variant">{label}</dt>
+                    <dd className="mt-1 text-sm font-semibold [overflow-wrap:anywhere]">{value}</dd>
+                  </div>
+                ))}
+              </dl>
             </section>
 
-            {/* Equipment & Specifications */}
-            <section className="flex flex-col gap-3.5 pb-6 border-b border-outline-variant">
-              <h2 className="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">
-                Equipment &amp; Specifications
-              </h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {vehicle.specs.map((spec) => (
-                  <div key={spec.title} className="flex items-start gap-3 p-3.5 sm:p-4 rounded-lg border border-outline-variant">
-                    <span className="material-symbols-outlined text-primary" aria-hidden="true">
-                      {spec.icon}
-                    </span>
-                    <div>
-                      <h3 className="font-title text-title-md text-on-surface" data-design-text-token="title-md">
-                        {spec.title}
-                      </h3>
-                      <p className="text-body-md text-on-surface-variant" data-design-text-token="body-md">
-                        {spec.description}
-                      </p>
+            <section aria-labelledby="included-equipment" className={sectionStyle}>
+              <h2 id="included-equipment" className={headingStyle}>Included equipment</h2>
+              {equipment.length === 0 ? (
+                <p className="mt-3 text-body-md text-on-surface-variant">No equipment is listed for this vehicle.</p>
+              ) : equipment.map(({ group, title, items }) => (
+                <div key={group} className="mt-4">
+                  <h3 className="mb-2 text-label-lg font-medium text-on-surface-variant">{title}</h3>
+                  <ul className="grid list-none gap-2 sm:grid-cols-2">
+                    {items.map(({ key, label, Icon }) => (
+                      <li key={key} className="flex min-w-0 items-center gap-2.5 rounded-xl border border-outline-variant p-2.5">
+                        <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-lg bg-surface-low text-primary"><Icon className="size-4" /></span>
+                        <span className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">{label}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </section>
+
+            <section className={sectionStyle}>
+              <h2 className={headingStyle}>Rental pricing and availability</h2>
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <dl className="divide-y divide-outline-variant rounded-xl bg-surface-low px-3">
+                  {Object.entries(vehicle.priceLabels).map(([period, label]) => (
+                    <div key={period} className="flex items-center justify-between gap-2 py-2 text-sm">
+                      <dt className="capitalize text-on-surface-variant">{period} rate</dt><dd className="font-semibold">{label}</dd>
                     </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-
-            {/* Rental Pricing & Availability */}
-            <section className="grid grid-cols-1 sm:grid-cols-2 gap-5 pb-6 border-b border-outline-variant">
-              <div className="bg-surface-low rounded-xl p-4 sm:p-5 border border-outline-variant flex flex-col gap-2.5">
-                <h2 className="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">
-                  Rental Pricing
-                </h2>
-                {Object.entries(vehicle.priceLabels).map(([period,label])=>(
-                  <div key={period} className="flex justify-between py-2 border-b border-outline-variant">
-                    <span className="capitalize">{period} rate</span><strong>{label}</strong>
-                  </div>
-                ))}
-                <div className="flex justify-between pt-2">
-                  <span className="text-body-md text-on-surface-variant" data-design-text-token="body-md">
-                    Refundable security deposit
-                  </span>
-                  <span className="font-title text-title-md text-primary tabular-nums" data-design-text-token="title-md">
-                    ₹{vehicle.deposit.toLocaleString('en-IN')}
-                  </span>
-                </div>
-              </div>
-
-              <div className="bg-surface-low rounded-xl p-4 sm:p-5 border border-outline-variant flex flex-col gap-2.5">
-                <h2 className="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">
-                  Availability
-                </h2>
-                <div className="flex items-center gap-2 text-body-md text-on-surface">
-                  <span className="material-symbols-outlined text-primary" aria-hidden="true">
-                    event_available
-                  </span>
-                  <span data-design-text-token="body-md">Available from: {vehicle.availableFrom}</span>
-                </div>
-                <p className="text-body-md text-on-surface-variant" data-design-text-token="body-md">
-                  Preferred durations:
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  {vehicle.preferredDurations.map((d) => (
-                    <span
-                      key={d}
-                      className="px-3 py-1 rounded-full bg-surface border border-outline-variant text-label-sm"
-                      data-design-text-token="label-sm"
-                    >
-                      {d}
-                    </span>
                   ))}
+                </dl>
+                <div className="rounded-xl bg-surface-low p-3">
+                  <p className="flex items-center gap-2 text-sm font-semibold text-primary">
+                    <CalendarDays size={16} aria-hidden="true" className="shrink-0" />{vehicle.availableFrom}
+                  </p>
+                  <p className="mt-2 text-sm text-on-surface-variant">
+                    Minimum rental {vehicle.minRentalDays} {vehicle.minRentalDays === 1 ? 'day' : 'days'}
+                    {vehicle.maxRentalDays && ` · Maximum ${vehicle.maxRentalDays} days`}
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {vehicle.preferredDurations.map((duration) => (
+                      <span key={duration} className="rounded-full bg-white px-2.5 py-1 text-xs">{duration}</span>
+                    ))}
+                  </div>
                 </div>
               </div>
             </section>
           </div>
-
-          {/* Sticky Desktop Enquiry Card */}
-          <aside id="enquiry" className="scroll-mt-20 lg:col-span-4 lg:sticky lg:top-20 bg-surface rounded-xl border border-outline-variant shadow-md p-4 sm:p-5 flex flex-col gap-4">
-            <div className="flex items-baseline justify-between pb-3 border-b border-outline-variant">
-              <div>
-                <span className="font-headline text-headline-md text-on-surface tabular-nums" data-design-text-token="headline-md">
-                  {vehicle.headline}
-                </span>
-              </div>
-              <span className="px-3 py-1 rounded-full bg-success-container text-on-success-container text-label-sm" data-design-text-token="label-sm">
-                Verified
-              </span>
-            </div>
-
-            <EnquiryForm key={vehicle.id} source="vehicle" context={{listing:vehicle.id}} label="Enquire Now" className="flex flex-col gap-3.5">
-              <label className="flex flex-col gap-1.5">
-                <span className="text-label-sm text-on-surface-variant" data-design-text-token="label-sm">
-                  Rental Duration
-                </span>
-                <select
-                  id="enq-duration" name="period"
-                  className="w-full px-3.5 py-2.5 rounded-DEFAULT bg-surface-low border border-outline-variant text-body-md focus:border-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                >
-                  {Object.entries(vehicle.priceLabels).map(([period,label])=><option key={period} value={period}>{period} ({label})</option>)}
-                </select>
-              </label>
-
-              <div className="grid grid-cols-2 gap-3">
-                <label className="flex flex-col gap-1.5">
-                  <span className="text-label-sm text-on-surface-variant" data-design-text-token="label-sm">
-                    Start Date
-                  </span>
-                  <input
-                    type="date" name="start"
-                    required
-                    className="w-full px-3 py-2.5 rounded-DEFAULT bg-surface-low border border-outline-variant text-body-md focus:border-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                  />
-                </label>
-                <label className="flex flex-col gap-1.5">
-                  <span className="text-label-sm text-on-surface-variant" data-design-text-token="label-sm">
-                    End Date
-                  </span>
-                  <input
-                    type="date" name="end"
-                    required
-                    className="w-full px-3 py-2.5 rounded-DEFAULT bg-surface-low border border-outline-variant text-body-md focus:border-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                  />
-                </label>
-              </div>
-
-              <label>Your name<input name="name" required className="block w-full rounded-lg border-outline-variant"/></label>
-              <label>Phone number<input type="tel" name="phone" required className="block w-full rounded-lg border-outline-variant"/></label>
-              <label>Requirements (optional)<textarea name="message" className="block w-full rounded-lg border-outline-variant"/></label>
-            </EnquiryForm>
-          </aside>
         </div>
 
         {similarVehicles.length > 0 && (
-        <section className="mt-12 pt-8 border-t border-outline-variant">
-          <h2 className="font-headline text-headline-md text-on-surface mb-5" data-design-text-token="headline-md">
-            Similar Vehicles Nearby
-          </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-            {similarVehicles.map((sim) => (
-              <article
-                key={sim.id}
-                className="bg-surface rounded-lg border border-outline-variant overflow-hidden shadow-sm flex flex-col justify-between"
-              >
-                <div className="aspect-[4/3] bg-surface-container overflow-hidden">
-                  <img src={sim.image} alt={sim.title} className="w-full h-full object-cover" />
-                </div>
-                <div className="p-4 sm:p-5 flex flex-col gap-3">
-                  <h3 className="font-title text-title-lg text-on-surface" data-design-text-token="title-lg">
-                    {sim.title}
-                  </h3>
-                  <p className="text-body-md text-on-surface-variant" data-design-text-token="body-md">
-                    {sim.city} · {sim.highlights.split(',').slice(0, 2).join(',')}
-                  </p>
-                  <div className="flex items-center justify-between pt-2 border-t border-outline-variant">
-                    <span className="font-headline text-title-lg tabular-nums" data-design-text-token="title-lg">
-                      {sim.headline}
-                    </span>
-                    <Link to={`/vehicles/${sim.id}`} className="px-4 py-2 rounded-full bg-primary text-on-primary text-label-lg">
-                      <span data-design-text-token="label-lg">View Details</span>
-                    </Link>
+          <section className="mt-8">
+            <h2 className={headingStyle}>Similar vehicles nearby</h2>
+            <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {similarVehicles.map((item) => (
+                <article key={item.id} className="overflow-hidden rounded-2xl border border-outline-variant bg-white">
+                  {item.image && <img src={item.image} alt={item.title} loading="lazy" className="aspect-video w-full object-cover" />}
+                  <div className="space-y-2 p-4">
+                    <h3 className="font-semibold text-on-surface">{item.title}</h3>
+                    <p className="line-clamp-2 text-sm text-on-surface-variant">{item.highlights}</p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-outline-variant pt-3 text-sm font-semibold text-primary">
+                      <span>{item.headline}</span>
+                      <Link to={`/vehicles/${item.id}`} className="inline-flex items-center gap-1.5 hover:underline">View Details <ArrowRight size={14} aria-hidden="true" /></Link>
+                    </div>
                   </div>
-                </div>
-              </article>
-            ))}
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
+      </Content>
+      {!preview && (
+        <>
+          <Footer />
+          <div className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-between gap-3 border-t border-outline-variant bg-white px-4 py-3 lg:hidden">
+            <p className="min-w-0 font-headline text-title-md text-primary">{vehicle.headline}</p>
+            <a href="#enquiry" className="shrink-0 rounded-full bg-primary px-4 py-2.5 text-sm font-semibold text-white">Choose dates</a>
           </div>
-        </section>)}
-      </main>
-
-      <div className="pb-20 lg:pb-0">
-        <Footer />
-      </div>
-
-      {/* Mobile Sticky Bottom Enquiry Bar */}
-      <div className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-surface border-t border-outline-variant px-4 py-2.5 flex items-center justify-between gap-3">
-        <div>
-          <p className="font-headline text-title-lg text-on-surface tabular-nums" data-design-text-token="title-lg">
-            {vehicle.headline}
-
-          </p>
-          <p className="text-label-sm text-primary" data-design-text-token="label-sm">
-            {vehicle.availableFrom}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => document.getElementById('enquiry')?.scrollIntoView()}
-            className="px-5 py-2.5 rounded-full bg-primary text-on-primary text-label-lg"
-          >
-            <span data-design-text-token="label-lg">Enquire Now</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Lightbox Modal */}
-      {lightboxIdx !== null && (
-        <div
-          id="lightbox"
-          className="fixed inset-0 z-50 bg-on-surface/90 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setLightboxIdx(null)}
-        >
-          <button
-            type="button"
-            onClick={() => setLightboxIdx(null)}
-            aria-label="Close gallery"
-            className="absolute top-4 right-4 w-10 h-10 rounded-full bg-surface text-on-surface flex items-center justify-center"
-          >
-            <span className="material-symbols-outlined" aria-hidden="true">
-              close
-            </span>
-          </button>
-          {photos.length>1 && <button className="absolute right-4 top-1/2 rounded-full bg-white px-4 py-2" onClick={e=>{e.stopPropagation();setLightboxIdx((lightboxIdx+1)%photos.length)}}>Next photo →</button>}
-          <img
-            id="lightbox-img"
-            src={photos[lightboxIdx % photos.length].src}
-            alt={photos[lightboxIdx % photos.length].alt}
-            className="max-h-[85vh] max-w-full rounded-lg object-contain"
-            onClick={(e) => e.stopPropagation()}
-          />
-        </div>
+        </>
       )}
     </div>
   );

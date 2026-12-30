@@ -5,7 +5,8 @@ export async function directory(db) {
   const settings = rows.find((r) => r.section === 'settings')?.data || {};
   const content = {},
     cities = [],
-    options = [];
+    options = [],
+    equipment = [];
   for (const { id, section, status, data } of rows) {
     if (section === 'locations') cities.push({ ...data, active: status === 'active' });
     if (
@@ -20,7 +21,10 @@ export async function directory(db) {
         effective: data.effective,
         publishedAt: data.publishedAt,
       };
-    if (section === 'options' && status === 'active') options.push(data);
+    if (section === 'options') {
+      if (status === 'active') options.push(data);
+      if (data.group !== 'category') equipment.push([data.name, { group: data.group, label: data.label }]);
+    }
   }
   const { phone, email, whatsapp, address, minPhotos, maxPhotos, fileMB } = settings;
   const labels = Object.fromEntries(
@@ -32,6 +36,7 @@ export async function directory(db) {
     content,
     cities,
     options: options.sort((a, b) => Number(a.position) - Number(b.position)),
+    equipment: Object.fromEntries(equipment),
     labels,
     contact: { phone, email, whatsapp, address },
     minPhotos: Number(minPhotos || 3),
@@ -39,7 +44,7 @@ export async function directory(db) {
     fileMB: Number(fileMB || 10),
   };
 }
-export function listingRules(dir, base) {
+export function listingRules(dir) {
   const options = dir.options.filter((o) => o.visible !== 'no');
   return {
     categories: options.filter((o) => o.group === 'category').map((o) => o.name),
@@ -49,9 +54,7 @@ export function listingRules(dir, base) {
     maxBytes: dir.fileMB * 1048576,
     supportedLocation: (name, state) => {
       const city = dir.cities.find((c) => c.name.toLowerCase() === name.toLowerCase());
-      return city
-        ? city.active && city.accepts !== 'no' && (!state || state === city.state)
-        : (!state || state === 'Tamil Nadu') && base.has(name.toLowerCase());
+      return Boolean(city?.active && city.accepts !== 'no' && (!state || state === city.state));
     },
   };
 }

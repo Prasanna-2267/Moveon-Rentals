@@ -1,4 +1,3 @@
-import { loadCitiesForIndianState } from './locationService';
 import { challenge, post, localListing, unavailable } from './listingApi';
 
 export interface EditAccess {
@@ -15,6 +14,7 @@ export interface StoredFile {
   cover: boolean;
 }
 export interface Correction extends EditAccess {
+  submissionVersion?: number;
   reference: string;
   reason: string;
   revision: number;
@@ -31,7 +31,15 @@ export interface RateCorrection extends Pick<
   ratesOnly: true;
 }
 export const listingService = {
-  cities: () => loadCitiesForIndianState('TN', 'Tamil Nadu'),
+  async postal(pin: string, signal: AbortSignal): Promise<{ state: string }> {
+    const response = await fetch('/api/postal-lookup?' + new URLSearchParams({ pin }), { signal });
+    if (!response.ok && response.status >= 500) {
+      throw new Error('PIN lookup is temporarily unavailable.');
+    }
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.message);
+    return data;
+  },
   async open(access: EditAccess): Promise<Correction | RateCorrection> {
     const result = await post<Correction | RateCorrection>('corrections/' + access.id + '/open', {
       token: access.token,
@@ -70,7 +78,12 @@ export const listingService = {
     const turnstile = await challenge('submit_listing');
     const result = await post<{ reference: string }>(
       edit ? 'corrections/' + edit.id + '/submit' : draft ? 'admin/submit-draft' : 'listings',
-      { data, turnstile, draft, ...(edit && { token: edit.token, revision: edit.revision }) },
+      {
+        data,
+        turnstile,
+        draft: draft && { id: draft.id, revision: draft.revision },
+        ...(edit && { token: edit.token, revision: edit.revision }),
+      },
       session,
       key,
     );

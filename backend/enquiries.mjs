@@ -1,11 +1,12 @@
-import { enquiry, enquiryStates, openEnquiryStates } from '../shared/enquiries.ts';
+import { enquiry, enquiryStates, openEnquiryStates, today } from '../shared/enquiries.ts';
+import { checkVehicleDates } from './rentals.mjs';
 import { ensure } from './errors.mjs';
 import { hash, isUuid } from './uploads.mjs';
 
-export async function receive(db, challenge, key, body) {
+export async function receive(db, challenge, key, body, beforeInsert) {
   ensure(body && typeof body === 'object' && !Array.isArray(body), 400, 'Invalid request.');
   ensure(isUuid(key), 400, 'Invalid submission key.');
-  const result = enquiry(body.data);
+  const result = enquiry(body.data, { allowPast: true });
   ensure(!result.error, 422, result.error);
   const { data } = result;
   const digest = hash(JSON.stringify(data));
@@ -21,37 +22,47 @@ export async function receive(db, challenge, key, body) {
         ensure(data.message && data.message.trim().length >= 3, 422, 'Write your city name in the message.');
         return;
       }
-      ensure(managed || cityName.toLowerCase() === 'chennai', 422, 'Choose a supported active city.');
-      ensure(!managed || managed.status === 'active', 422, 'Select an active city.');
+      ensure(managed?.status === 'active', 422, 'Choose a supported active city.');
     };
-    if (data.city) await checkManagedCity(data.city);
     await tx.query('SELECT pg_advisory_xact_lock(4512,hashtext($1))', [key]);
     await tx.query('SELECT pg_advisory_xact_lock(4513,$1)', [digest.readInt32BE()]);
-    const previous = await one('SELECT reference,digest FROM moveon.enquiries WHERE request_key=$1', [key]);
+    const previous = await one(
+      `SELECT reference,digest FROM moveon.enquiries WHERE request_key=$1
+       UNION ALL SELECT e.reference,e.digest FROM moveon.enquiry_retry_keys k
+       JOIN moveon.enquiries e ON e.id=k.enquiry_id WHERE k.request_key=$1`, [key]);
     if (previous) {
       ensure(Buffer.from(previous.digest).equals(digest), 409, 'This enquiry key was already used.');
       return { reference: previous.reference };
     }
     const recent = await one(
-      "SELECT reference FROM moveon.enquiries WHERE digest=$1 AND created_at>now()-interval '5 minutes'",
+      "SELECT id,reference FROM moveon.enquiries WHERE digest=$1 AND created_at>now()-interval '5 minutes' ORDER BY created_at DESC LIMIT 1",
       [digest],
     );
-    if (recent) return recent;
+    if (recent) {
+      await tx.query('INSERT INTO moveon.enquiry_retry_keys VALUES($1,$2)', [key, recent.id]);
+      return { reference: recent.reference };
+    }
+    if (data.city) await checkManagedCity(data.city);
+    if (data.source !== 'contact') ensure(data.start >= today(), 422, 'Choose today or a later date.');
     let vehicle;
     if (data.source === 'vehicle') {
       ensure(isUuid(data.listing), 422, 'Select a vehicle.');
       vehicle = await one(
-        `SELECT l.title,l.city FROM moveon.listings l JOIN moveon.rates r ON r.listing_id=l.id
- WHERE l.id=$1 AND l.status='published' AND r.period=$2 AND (l.available_from IS NULL OR l.available_from<=$3::date) FOR SHARE OF l,r`,
-        [data.listing, data.period, data.start],
+        `SELECT l.title,l.city,l.available_from::text,l.min_duration,l.min_unit,l.max_duration,l.max_unit
+         FROM moveon.listings l JOIN moveon.rates r ON r.listing_id=l.id
+         WHERE l.id=$1 AND l.status='published' AND r.period=$2 FOR SHARE OF l,r`,
+        [data.listing, data.period],
       );
       ensure(vehicle, 409, 'This vehicle, date or rate is unavailable. Refresh the listing.');
+      const config = await one("SELECT data FROM moveon.operations WHERE section='settings' LIMIT 1");
+      checkVehicleDates(data, vehicle, Number(config?.data.monthDays || 30));
     }
     if (vehicle) {
       await checkManagedCity(vehicle.city);
       data.city = vehicle.city;
     }
     if (data.source === 'event') data.period = 'event';
+    await beforeInsert?.(tx);
     return one(
       `INSERT INTO moveon.enquiries(request_key,digest,source,listing_id,listing_title,details)
  VALUES($1,$2,$3,$4,$5,$6) RETURNING reference`,

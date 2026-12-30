@@ -1,5 +1,6 @@
-import { findPopularCityConfig, type CityRecommendation } from '../../../shared/citiesData';
+import { locationLandmark, type CityRecommendation } from '../../../shared/citiesData';
 import { CityLandmarkIcon } from './icons/CityLandmarkIcons';
+import { useLocationContext } from '../context/locationContextStore';
 
 function Pin() {
   return (
@@ -11,12 +12,15 @@ function Pin() {
 
 export function MarketInsights({ recommendation }: { recommendation: CityRecommendation }) {
   const { city, headline, demandNote, recommendedFormat, hotspots } = recommendation;
-  const landmark = findPopularCityConfig(city)?.landmarkId ?? 'generic';
+  const { serviceCities } = useLocationContext();
+  const location = serviceCities.find(({ name }) => name === city);
+  const district = location?.district || city;
+  const landmark = locationLandmark(district, location?.icon);
 
   return (
     <section aria-label={city + ' Market Insights'} className="mt-7 grid items-center gap-5 border-t border-primary/15 pt-6 sm:grid-cols-[140px_1fr] lg:mt-9 lg:grid-cols-[16%_1fr_41%] lg:gap-7 lg:pt-8">
       <h3 className="flex items-center justify-between gap-2 font-headline text-sm font-bold uppercase leading-snug tracking-wide text-primary sm:flex-col sm:text-center">
-        <span className="[overflow-wrap:anywhere]">{city} <span className="block">Market Insights</span></span>
+        <span className="[overflow-wrap:anywhere]">{district} <span className="block">Market Insights</span></span>
         {landmark === 'chennai' ? (
           <img src="/images/chennai-station.svg" alt="" className="w-2/5 max-w-[148px] sm:w-full sm:mt-1" />
         ) : (

@@ -1,11 +1,11 @@
 import { useDirectory } from '../../services/directory';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
-import { POPULAR_CITIES } from '../../../../shared/citiesData';
+import { useLocationContext } from '../../context/locationContextStore';
 import { listingService, type Correction } from '../../services/listingService';
-import { unavailable } from '../../services/listingApi';
-import { validateSubmission } from '../../../../shared/listingValidation';
-import { answersWithDefaults, headings, normalize, sections, steps, type Answers } from './model';
+import { localListing, unavailable } from '../../services/listingApi';
+import { registrationPhotoLimits, validateSubmission } from '../../../../shared/listingValidation';
+import { today } from '../../../../shared/enquiries';
+import { answersWithDefaults, headings, normalize, registrationAnswers, registrationSections, sections, steps, type Answers } from './model';
 import { ListingIcon } from './ListingIcon';
 import { Fields } from './Fields';
 import { Uploads } from './Uploads';
@@ -16,6 +16,7 @@ const stepIcons = ['person', 'truck', 'tools', 'calendar', 'photo', 'shield'] as
 const contactFields = ['owner.full_name', 'owner.mobile', 'owner.whatsapp', 'owner.email'];
 
 const storageKey = 'moveon.listing.v1';
+const partnerUrl = (import.meta.env.VITE_PUBLIC_BASE_URL?.trim().replace(/\/+$/, '') || '') + '/partner';
 function readDraft(): Answers {
   try {
     const draft = JSON.parse(localStorage.getItem(storageKey) ?? '{}');
@@ -30,10 +31,6 @@ function readDraft(): Answers {
     return {};
   }
 }
-const fallback = POPULAR_CITIES.filter((c) => c.state === 'Tamil Nadu')
-  .map((c) => c.name)
-  .concat(['Trichy', 'Tiruchirappalli']);
-
 export function Wizard({
   edit,
   initialFiles,
@@ -43,128 +40,183 @@ export function Wizard({
   edit?: Correction;
   initialFiles?: Attachment[];
   initialAnswers?: Answers;
-  adminDraft?: { id: string; revision: number; save: (answers: Answers) => Promise<void> };
+  adminDraft?: {
+    id: string;
+    revision: number;
+    save: (answers: Answers) => Promise<void>;
+    backToDrafts: () => void;
+  };
 }) {
+  const simplified = !edit || edit.submissionVersion === 2;
   const [raw, setRaw] = useState(() => initialAnswers ?? readDraft());
   const [currentYear] = useState(() => new Date().getFullYear());
-  const [saved, setSaved] = useState(true);
-  const [step, setStep] = useState(0);
+  const [registrationStep, setRegistrationStep] = useState(0);
+  const [previewStep, setPreviewStep] = useState<number | null>(null);
   const [editing, setEditing] = useState(false);
   const [attempt, setAttempt] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [reference, setReference] = useState('');
-  const [cities, setCities] = useState(fallback);
-  const [cityError, setCityError] = useState(false);
-  const [retry, setRetry] = useState(0);
   const form = useRef<HTMLFormElement>(null);
+  const currentAnswers = useRef(raw);
+  const [postal, setPostal] = useState<{ pin: string; state?: string; error?: string }>();
+  const [retryPin, setRetryPin] = useState(0);
   const sending = useRef(false);
   const key = useRef('');
   const dir = useDirectory();
+  const { serviceCities } = useLocationContext();
   const options = dir?.options.filter((o) => o.visible !== 'no');
   const categories = options?.filter((o) => o.group === 'category').map((o) => o.name);
-  const equipment = options?.filter((o) => o.group !== 'category').map((o) => o.name);
-  const managed = dir?.cities || [];
-  const available = [...new Set([...cities, ...managed.map((c) => c.name)])].filter(
-    (name) => !managed.some((c) => c.name === name && (!c.active || c.accepts === 'no')),
-  );
-  const states = [...new Set(['Tamil Nadu', ...managed.map((c) => c.state)])];
+  const equipment = options
+    ? [...new Set([
+      ...options.filter((o) => o.group !== 'category').map((o) => o.name),
+      ...(Array.isArray(edit?.vehicle.equipment) ? edit.vehicle.equipment : []),
+    ])]
+    : undefined;
+  const managed = serviceCities.filter((city) => city.accepts !== 'no');
+  const available = [...new Set([
+    ...managed.map((city) => city.name),
+    ...(!simplified && edit ? [edit.owner.city, edit.vehicle.city].filter(Boolean).map(String) : []),
+  ])];
+  const states = [...new Set(['Tamil Nadu', ...managed.map((city) => city.state)])];
+  const pin = String(raw['owner.pin'] ?? '');
+  const validPin = /^[1-9]\d{5}$/.test(pin);
+  const storedLocation: typeof postal = edit?.submissionVersion === 2 && pin === edit.owner.pin
+    ? { pin, state: edit.owner.state } : undefined;
+  const location = storedLocation ?? (postal?.pin === pin ? postal : undefined);
+  const cityChoices = location?.state
+    ? (dir?.cities ?? []).filter((city) =>
+      city.active && city.accepts !== 'no' && city.state === location.state).map((city) => city.name)
+    : [];
+  const waitingForPin = simplified && validPin && !location;
   const rules = {
+    simplified,
     categories,
     equipment,
     minPhotos: dir?.minPhotos,
     maxPhotos: dir?.maxPhotos,
     maxBytes: dir ? dir.fileMB * 1048576 : undefined,
-    supportedLocation: (city: string, state = 'Tamil Nadu') =>
-      (!state || state === (managed.find((c) => c.name === city)?.state || 'Tamil Nadu')) &&
-      available.some((c) => c.toLowerCase() === city.toLowerCase()),
+    supportedLocation: (city: string, state = 'Tamil Nadu') => simplified
+      ? state === location?.state && (cityChoices.includes(city) || Boolean(storedLocation && city === edit?.owner.city))
+      : (!state || state === (managed.find((c) => c.name === city)?.state || 'Tamil Nadu')) &&
+        available.some((c) => c.toLowerCase() === city.toLowerCase()),
     currentYear,
+    earliestAvailability: simplified && !edit ? today() : undefined,
   };
   const files = useAttachments(initialFiles, dir ? dir.fileMB * 1048576 : undefined);
-  const answers = answersWithDefaults(raw);
-  const pages = sections(answers, available, categories, equipment, states);
+  const selectedEquipment = raw['vehicle.equipment'];
+  const eligibleAnswers = equipment && Array.isArray(selectedEquipment)
+    ? { ...raw, 'vehicle.equipment': selectedEquipment.filter((key) => equipment.includes(key)) }
+    : raw;
+  const answers = simplified
+    ? registrationAnswers({
+      ...eligibleAnswers,
+      'owner.city': location?.state ? raw['owner.city'] ?? (storedLocation ? edit?.owner.city : '') ?? '' : '',
+      'owner.state': location?.state ?? '',
+    })
+    : answersWithDefaults(eligibleAnswers);
+  const pages = simplified ? registrationSections(answers, cityChoices, currentYear, categories, equipment, rules.earliestAvailability)
+    : sections(answers, available, categories, equipment, states);
   const fields = pages.map((p) => p.flatMap((s) => s.fields));
-  const values = normalize(fields.flat(), answers);
+  const values = normalize(fields.flat(), answers, simplified);
   const payload = {
     ...values,
+    ...(simplified && !edit ? { submissionVersion: 2 } : {}),
     photos: files.items.filter((f) => f.kind === 'photos').map(metadata),
     documents: files.items.filter((f) => f.kind === 'documents').map(metadata),
   };
   const validation = validateSubmission(payload, rules);
-  const firstError = (i: number) =>
-    Object.keys(validation).find(
+  const preview = previewStep !== null;
+  const step = previewStep ?? registrationStep;
+  const lastStep = steps.length - 1;
+  const unfinishedUploads = files.items.some((item) => !item.uploadId);
+  const pendingPin = (i: number) => i === 0 && waitingForPin ? 'owner.pin' : undefined;
+  const firstError = (i: number) => {
+    const error = fields[i].find(({ path }) => validation[path])?.path ?? Object.keys(validation).find(
       (k) =>
-        fields[i].some((f) => f.path === k) ||
         (i === 3 && k === 'rates') ||
         (i === 4 && /^(photos|documents)/.test(k)) ||
         (i === 5 && k.startsWith('consents.')),
     );
+    return simplified && !location?.state && (error === 'owner.city' || error === 'owner.state') ? 'owner.pin'
+      : simplified && error === 'rates' ? 'vehicle.preferred_periods' : error;
+  };
 
+  const useStoredLocation = Boolean(storedLocation);
   useEffect(() => {
-    let live = true;
-    listingService
-      .cities()
-      .then((list) => {
-        if (live) setCities([...new Set([...fallback, ...list.map((c) => c.name)])].sort());
-      })
-      .catch(() => {
-        if (live) setCityError(true);
-      });
-    return () => {
-      live = false;
-    };
-  }, [retry]);
+    if (!simplified || !validPin || useStoredLocation) return;
+    const controller = new AbortController();
+    void listingService.postal(pin, controller.signal)
+      .then((result) => { if (!controller.signal.aborted) setPostal({ pin, ...result }); })
+      .catch((err: Error) => { if (!controller.signal.aborted) setPostal({ pin, error: err.message }); });
+    return () => controller.abort();
+  }, [pin, retryPin, simplified, useStoredLocation, validPin]);
 
-  function set(path: string, value: string | string[]) {
-    const next = { ...raw, [path]: value };
+  function storeAnswers(next: Answers) {
+    currentAnswers.current = next;
     setRaw(next);
-    setError('');
-    // Files and consent decisions must be selected again after reload.
-    if (adminDraft || edit || path.startsWith('consents.')) return;
+    if (adminDraft || edit) return;
     try {
       const draft = Object.fromEntries(Object.entries(next).filter(([k]) => !k.startsWith('consents.')));
       localStorage.setItem(storageKey, JSON.stringify(draft));
-      setSaved(true);
     } catch {
-      setSaved(false);
+      // The current form remains usable if browser storage is disabled.
     }
+  }
+
+  function set(path: string, value: string | string[]) {
+    const next = { ...currentAnswers.current, [path]: value };
+    if (simplified && path === 'owner.pin' && value !== pin) {
+      delete next['owner.city'];
+      setPostal(undefined);
+    }
+    if (simplified && path === 'vehicle.preferred_periods') next.registration_periods = 'yes';
+    storeAnswers(next);
+    setError('');
   }
   function scroll(path?: string) {
     requestAnimationFrame(() => {
       const target = path ? form.current?.querySelector<HTMLElement>('[data-path="' + path + '"]') : null;
       const element = target ?? document.getElementById('listing');
       element?.scrollIntoView({ block: 'start' });
-      if (target) target.querySelector<HTMLElement>('input,select,textarea')?.focus({ preventScroll: true });
+      if (target) target.querySelector<HTMLElement>('input:not([type="hidden"]):enabled,select:enabled,textarea:enabled,button:enabled')?.focus({ preventScroll: true });
       else element?.focus({ preventScroll: true });
     });
   }
-  function go(index: number, edit = false) {
-    setStep(index);
-    setEditing(edit);
+  function validateBefore(index: number) {
+    for (let i = 0; i < index; i++) {
+      const waiting = pendingPin(i);
+      const errorPath = waiting ?? firstError(i);
+      if (errorPath || (i === 4 && unfinishedUploads)) {
+        setRegistrationStep(i);
+        setAttempt(!waiting);
+        scroll(errorPath);
+        return false;
+      }
+    }
+    return true;
+  }
+  function go(index: number, fromReview = false) {
+    if (preview) {
+      setPreviewStep(index);
+      scroll();
+      return;
+    }
+    if (index > registrationStep && !validateBefore(index)) return;
+    setRegistrationStep(index);
+    setEditing(fromReview);
     setAttempt(false);
     setError('');
     scroll();
   }
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (sending.current) return;
-    const invalid = step === 5 ? steps.findIndex((_, i) => firstError(i)) : firstError(step) ? step : -1;
-    if (invalid >= 0) {
-      setStep(invalid);
-      setAttempt(true);
-      scroll(firstError(invalid));
+    if (busy || sending.current) return;
+    if (step < lastStep) {
+      go(!preview && editing ? lastStep : step + 1);
       return;
     }
-    if (step >= 4 && files.items.some((i) => !i.uploadId)) {
-      setStep(4);
-      setAttempt(true);
-      scroll();
-      return;
-    }
-    if (step < 5) {
-      go(editing ? 5 : step + 1);
-      return;
-    }
+    if (preview || !validateBefore(steps.length)) return;
     sending.current = true;
     setBusy(true);
     try {
@@ -178,12 +230,12 @@ export function Wizard({
       );
       try {
         if (!edit && !adminDraft) localStorage.removeItem(storageKey);
-        setSaved(true);
       } catch {
-        setSaved(false);
+        // A submitted request remains successful if draft storage is unavailable.
       }
       setReference(result);
       files.clear();
+      currentAnswers.current = {};
       setRaw({});
       scroll();
     } catch (err) {
@@ -197,25 +249,36 @@ export function Wizard({
   const visibleSections = pages[step];
   const [contact, ...address] = visibleSections;
   const showOwner = !edit && step === 0;
-  const props = { correcting: !!edit, answers, set, errors: attempt ? validation : {} };
+  const showErrors = attempt && !preview;
+  const props = {
+    equipmentIcons: !adminDraft,
+    correcting: !!edit, answers, set, errors: showErrors ? validation : {},
+    fieldStatus: {
+      'owner.pin': { text: waitingForPin ? 'Looking up state…' : location?.error ?? '' },
+      'owner.city': { text: location?.state && dir && !cityChoices.length
+        ? `Moveon isn’t accepting new listings in ${location.state} yet.` : '' },
+    },
+  };
+  const photoLimits = simplified ? registrationPhotoLimits(dir?.minPhotos, dir?.maxPhotos) : undefined;
   return (
-    <div id="listing" tabIndex={-1}>
-      {import.meta.env.DEV && reference ? (
+    <div id="listing" className="lv-wizard" tabIndex={-1}>
+      {reference ? (
         <div className="lv-success">
           <div className="lv-tick">✓</div>
-          <span className="lv-kicker">Local development</span>
           <h2>Vehicle submitted for review</h2>
-          <p role="status">Your details and files were saved on this computer. Your reference is</p>
+          <p role="status">Moveon admins can now review your request. Your reference is</p>
           <strong>{reference}</strong>
-          {!saved && (
-            <p role="alert">
-              Could not clear your draft. Clear this site’s storage before sharing your device.
-            </p>
+          <p>Your request stays private during review. Only approved vehicle details and photos can be published.</p>
+          {adminDraft ? (
+            <button type="button" className="lv-primary" onClick={adminDraft.backToDrafts}>
+              Back to Manual drafts
+            </button>
+          ) : (
+            <>
+              <p>Sign in with the email you used for this listing to see its review status.</p>
+              <a href={partnerUrl} className="lv-primary">Track your listing</a>
+            </>
           )}
-          <p>This local request is private. It has not been sent to the live Moveon team or published.</p>
-          <Link to="/" className="lv-primary">
-            Back to home
-          </Link>
         </div>
       ) : (
         <>
@@ -227,7 +290,8 @@ export function Wizard({
                 setBusy(true);
                 try {
                   await adminDraft.save(
-                    Object.fromEntries(Object.entries(raw).filter(([k]) => !k.startsWith('consents.'))),
+                    Object.fromEntries(Object.entries({ ...raw, 'owner.city': answers['owner.city'], 'owner.state': answers['owner.state'] })
+                      .filter(([k, value]) => !k.startsWith('consents.') && value !== undefined)),
                   );
                 } catch (e) {
                   setError((e as Error).message);
@@ -239,30 +303,36 @@ export function Wizard({
               Save answers and exit · Reattach files on return
             </button>
           )}
-          <div className="lv-progress">
-            <div aria-live="polite">
-              <span>
-                Step {step + 1} of {steps.length} · {title}
-              </span>
-              <span>{Math.round(((step + 1) / steps.length) * 100)}%</span>
+          <nav className="lv-stepper" aria-label="Listing progress">
+            <div className="lv-stepper-heading">
+              <p aria-live="polite">Step {step + 1} of {steps.length}</p>
+              {localListing && !edit && (
+                <button type="button" className="lv-preview-button" aria-pressed={preview} disabled={busy}
+                  onClick={() => {
+                    setPreviewStep(preview ? null : step);
+                    scroll();
+                  }}>
+                  {preview ? 'Exit preview' : 'Preview all 6 steps'}
+                </button>
+              )}
             </div>
             <ol aria-label="Registration steps">
               {steps.map((name, i) => (
                 <li key={name} aria-current={step === i ? 'step' : undefined}>
                   <button
                     type="button"
-                    disabled={busy || (!edit && i >= step)}
+                    disabled={busy || (!preview && !edit && i >= step)}
                     onClick={() => go(i)}
                     aria-label={name}
                     title={name}
                   >
-                    {name}
+                    <span aria-hidden="true">{i + 1}</span>{name}
                   </button>
                 </li>
               ))}
             </ol>
-          </div>
-          <form noValidate ref={form} onSubmit={submit}>
+          </nav>
+          <form className="lv-wizard-form" noValidate ref={form} onSubmit={submit}>
             {edit ? (
               <h2>{headings[step]}</h2>
             ) : (
@@ -281,26 +351,18 @@ export function Wizard({
                 You can correct your rental rates. Deposits, taxes and other charges are locked.
               </p>
             )}
+            {preview && <p className="lv-notice" role="status">Preview mode. You can explore each step. Exit preview to submit a listing.</p>}
             {!edit && (
-              <small className="lv-local">
-                Local preview · Use sample data only. Submissions stay on this computer.{' '}
-                {step !== 4 && '* Required fields'}
-              </small>
+              <aside className="lv-verification">
+                <ListingIcon name="shield" />
+                <p><strong>Admin Verification Notice:</strong> All submitted listings require Moveon admin verification of ownership and equipment before publication.</p>
+              </aside>
             )}
             {edit && step !== 4 && <p className="lv-muted">* Required fields</p>}
-            {cityError && (step === 0 || step === 3) && (
-              <p>
-                Showing saved cities only.{' '}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCityError(false);
-                    setRetry((n) => n + 1);
-                  }}
-                >
-                  Retry city list
-                </button>
-              </p>
+            {step === 0 && location?.error && (
+              <button type="button" onClick={() => { setPostal(undefined); setRetryPin((n) => n + 1); }}>
+                Retry PIN lookup
+              </button>
             )}
             <fieldset disabled={busy}>
               {showOwner ? (
@@ -311,13 +373,6 @@ export function Wizard({
                     ]}
                     {...props}
                   />
-                  <aside className="lv-verification">
-                    <ListingIcon name="shield" />
-                    <div>
-                      <strong>Admin Verification Notice:</strong> All submitted listings require Moveon admin
-                      verification of ownership and equipment before publication.
-                    </div>
-                  </aside>
                   <Fields
                     sections={[
                       {
@@ -335,11 +390,12 @@ export function Wizard({
               {step === 4 && (
                 <Uploads
                   files={files}
-                  minPhotos={dir?.minPhotos}
-                  maxPhotos={dir?.maxPhotos}
+                  minPhotos={photoLimits?.min ?? dir?.minPhotos}
+                  maxPhotos={photoLimits?.max ?? dir?.maxPhotos}
                   maxMB={dir?.fileMB}
+                  identityDocuments={simplified}
                   errors={validation}
-                  attempted={attempt}
+                  attempted={showErrors}
                 />
               )}
               {step === 5 && (
@@ -352,17 +408,17 @@ export function Wizard({
                 />
               )}
             </fieldset>
-            {attempt && firstError(step) && (
+            {showErrors && firstError(step) && (
               <p role="alert" className="lv-error">
                 Please check the highlighted fields above.
               </p>
             )}
-            {attempt && step === 4 && files.items.some((i) => !i.uploadId) && (
+            {showErrors && step === 4 && unfinishedUploads && (
               <p role="alert" className="lv-error">
                 Finish all uploads or remove unsuccessful files before continuing.
               </p>
             )}
-            {error && (
+            {!preview && error && (
               <p role="alert" className="lv-error">
                 {error}
               </p>
@@ -373,14 +429,14 @@ export function Wizard({
                   Back
                 </button>
               )}
-              <button disabled={busy} className="lv-primary" type="submit">
+              <button disabled={busy || (preview ? step === lastStep : !!pendingPin(step))} className="lv-primary" type="submit">
                 {busy
                   ? 'Submitting…'
                   : step === 5
                     ? edit
                       ? 'Resubmit for review'
                       : 'Submit Vehicle for Verification'
-                    : editing
+                    : !preview && editing
                       ? 'Return to review'
                       : step === 4
                         ? 'Review listing'
@@ -390,13 +446,6 @@ export function Wizard({
                 <span aria-hidden="true">→</span>
               </button>
             </div>
-            <p className="lv-muted">
-              {edit
-                ? 'Changes stay private to this tab until you resubmit.'
-                : saved
-                  ? 'Answers saved in this browser only. Files and consents are not saved.'
-                  : 'Browser storage unavailable. Refreshing may lose your answers.'}
-            </p>
           </form>
         </>
       )}

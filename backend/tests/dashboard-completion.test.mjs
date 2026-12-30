@@ -675,8 +675,8 @@ await test('Group 2: workflow, pricing snapshots, discounts, refunds, reversals,
       customer_id: c1.id,
       listing_id: listing.id,
       period: 'daily',
-      start: '2026-12-20',
-      end: '2026-12-25',
+      start: add(today(), 7),
+      end: add(today(), 12),
     });
     let b3Row = (await adminCall('ops/bookings?id=' + b3.id)).rows[0];
     await adminCall('ops/bookings', { action: 'confirm', key: crypto.randomUUID(), id: b3.id, revision: b3Row.revision });
@@ -1087,6 +1087,32 @@ await test('Group 4: max duration override, reminders concurrency, evidence file
     const v1Id = await createPublishedVehicle('Truck Max-3', 2, 3);
     const v2Id = await createPublishedVehicle('Truck Unlimited', 4, null);
 
+    const freeVehicles = async () =>
+      (await adminCall('ops/dashboard')).metrics.find((metric) => metric.label === 'Free vehicles today');
+    assert.equal((await freeVehicles()).total, 2);
+    const day = today();
+    const maintenance = await adminCall('ops/calendar', {
+      action: 'block',
+      key: crypto.randomUUID(),
+      listing_id: v1Id,
+      kind: 'maintenance',
+      start: day,
+      end: day,
+      reason: 'Check free vehicle count',
+    });
+    const free = await freeVehicles();
+    assert.equal(free.total, 1);
+    const freeFleet = await adminCall('ops/fleet?' + new URLSearchParams(free.target.filters));
+    assert.deepEqual(freeFleet.rows.map((row) => row.id), [v2Id]);
+    await adminCall('ops/calendar', {
+      action: 'release',
+      key: crypto.randomUUID(),
+      id: maintenance.id,
+      revision: 1,
+      reason: 'Maintenance complete',
+    });
+    assert.equal((await freeVehicles()).total, 2);
+
     // Trigger owner_registration explicitly too
     await adminCall('ops/owners', {
       action: 'add',
@@ -1165,11 +1191,19 @@ await test('Group 4: max duration override, reminders concurrency, evidence file
     });
     const overRow = (await adminCall('ops/bookings?id=' + overBkg.id)).rows[0];
     assert.equal(overRow.days, 6);
+    const choices = await adminCall('ops/finance?paymentChoices=1&city=Chennai');
+    const choice = choices.find((row) => row.id === overBkg.id);
+    assert.equal(choice.customer_id, cus.id);
+    assert.equal(choice.listing_id, v1Id);
+    assert.equal(choice.balance, overRow.balance);
+    assert.equal(choice.revision, overRow.revision);
+    assert.deepEqual(await adminCall('ops/finance?paymentChoices=1&city=Mumbai'), []);
+    await adminCall('ops/finance?paymentChoices=1', undefined, 403, secCookie);
 
-    // Fix 5 tests: reserve today and today+1 on v1Id -> public /api/vehicles shows unavailable=true & next_available_date = today+2 with NO customer/booking details
+    // Public availability includes the three-day drop-off buffer after a two-day rental.
     const t0 = today();
     const t1 = add(t0, 1);
-    const t2 = add(t0, 2);
+    const nextAvailable = add(t0, 5);
     const blkBkg = await adminCall('ops/bookings', {
       action: 'create',
       key: crypto.randomUUID(),
@@ -1188,7 +1222,7 @@ await test('Group 4: max duration override, reminders concurrency, evidence file
     const pubList = await (await fetch(app.origin + '/api/vehicles')).json();
     const pubV1 = pubList.find((v) => v.id === v1Id);
     assert.equal(pubV1.unavailable, true);
-    assert.equal(pubV1.next_available_date, t2);
+    assert.equal(pubV1.next_available_date, nextAvailable);
     assert.equal('customer' in pubV1 || 'booking_id' in pubV1 || 'owner_id' in pubV1, false);
 
     // When active booking on v2Id is overdue (end < today), next_available_date is null

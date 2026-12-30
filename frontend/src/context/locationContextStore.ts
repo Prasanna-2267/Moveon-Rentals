@@ -1,4 +1,6 @@
 import { createContext, useContext } from 'react';
+import { locationLandmark } from '../../../shared/citiesData';
+import type { ServiceCity } from '../services/directory';
 
 export interface SelectCityOptions {
   stateName?: string;
@@ -6,6 +8,8 @@ export interface SelectCityOptions {
 }
 
 export interface LocationContextValue {
+  serviceCities: ServiceCity[];
+  locationsLoading: boolean;
   selectedCity: string;
   selectedState: string;
   selectCity: (cityName: string, options?: SelectCityOptions) => void;
@@ -27,4 +31,12 @@ export function useLocationContext(): LocationContextValue {
     throw new Error('useLocationContext must be used inside a LocationProvider.');
   }
   return ctx;
+}
+
+export function useLocationPicker() {
+  const { serviceCities, selectedCity, openLocationModal } = useLocationContext();
+  const location = serviceCities.find(({ name }) => name === selectedCity);
+  const label = location?.district || selectedCity;
+  const icon = location?.district || location?.icon ? locationLandmark(label, location?.icon) : undefined;
+  return { label, icon, openLocationModal };
 }

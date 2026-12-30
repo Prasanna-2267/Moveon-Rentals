@@ -1,0 +1,91 @@
+.moveon-contact .contact-wrap { width: min(100% - 3rem, 1180px); margin-inline: auto; }
+.moveon-contact section[id] { scroll-margin-top: 110px; }
+.moveon-contact .contact-eyebrow { display: flex; align-items: center; gap: .65rem; font-size: 10px; font-weight: 700; letter-spacing: .14em; line-height: 1.7; text-transform: uppercase; color: #174c3c; }
+.moveon-contact .contact-eyebrow > span { height: 7px; width: 7px; border-radius: 50%; background: currentColor; }
+.moveon-contact .contact-hero { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: 4rem; padding-block: 4.5rem; }
+.moveon-contact h1 { font: 650 clamp(2.4rem, 3.9vw, 3.7rem)/1.12 Sora, sans-serif; letter-spacing: -.05em; margin-block: 1.4rem; }
+.moveon-contact h1 > span { color: #174c3c; }
+.moveon-contact .contact-intro { font-size: 18px; line-height: 1.6; max-width: 370px; margin-bottom: .8rem; }
+.moveon-contact .contact-body { font-size: 14px; line-height: 1.9; color: #545c56; }
+.moveon-contact .contact-button { display: inline-flex; align-items: center; justify-content: center; gap: 1.5rem; min-height: 46px; padding: .8rem 1.3rem; background: #174c3c; color: white; font-size: 13px; font-weight: 650; border-radius: 9px; margin-top: 1.7rem; }
+.moveon-contact .contact-button:hover { background: #0d3b2c; }
+.moveon-contact main a:focus-visible, .moveon-contact button:focus-visible, .moveon-contact summary:focus-visible { outline: 2px solid #508024; outline-offset: 4px; }
+.moveon-contact .contact-hero-photo { position: relative; min-width: 0; border-radius: 60px 14px 14px 14px; background: #174c3c; }
+.moveon-contact .contact-hero-photo > img { width: 100%; aspect-ratio: 1.35; object-fit: cover; object-position: 85% center; border-radius: 60px 14px 0 0; }
+.moveon-contact .contact-hero-photo figcaption { display: flex; align-items: center; gap: .8rem; padding: 1.3rem 1.4rem; color: white; }
+.moveon-contact .contact-hero-photo figcaption > svg { flex-shrink: 0; color: #b8f58a; }
+.moveon-contact .contact-hero-photo figcaption > svg:last-child { margin-left: auto; }
+.moveon-contact .contact-hero-photo strong { display: block; font-size: 13px; font-weight: 600; }
+.moveon-contact .contact-hero-photo figcaption span { display: block; margin-top: .3rem; font-size: 11px; color: #d1e3d6; }
+.moveon-contact .contact-workspace { display: grid; grid-template-columns: .85fr 1.15fr; gap: 4rem; padding-block: 1rem 5rem; align-items: start; }
+.moveon-contact .contact-heading { font: 600 clamp(1.8rem,2.8vw,2.5rem)/1.25 Sora,sans-serif; letter-spacing: -.04em; margin-block: 1rem; }
+.moveon-contact .contact-topics { display: grid; gap: .6rem; margin-block: 1.5rem 2rem; }
+.moveon-contact .contact-topics button { display: flex; align-items: center; gap: .85rem; width: 100%; text-align: left; padding: 1rem; border: 1px solid #dce2d6; border-radius: 10px; background: white; transition: background .2s, border-color .2s; }
+.moveon-contact .contact-topics button:hover { border-color: #9bb88a; }
+.moveon-contact .contact-topics button.is-selected { border-color: #174c3c; background: #eef3e8; }
+.moveon-contact .contact-topic-icon { height: 38px; width: 38px; display: grid; place-items: center; background: #f2f5ed; border-radius: 8px; color: #174c3c; flex-shrink: 0; }
+.moveon-contact .contact-topics button > svg { margin-left: auto; flex-shrink: 0; color: #174c3c; }
+.moveon-contact .contact-topics strong { display: block; font-size: 13px; color: #174c3c; }
+.moveon-contact .contact-topics small { display: block; margin-top: .3rem; font-size: 11px; line-height: 1.6; color: #626a60; }
+.moveon-contact .contact-direct { padding-top: 1.4rem; border-top: 1px solid #d8dfd0; }
+.moveon-contact .contact-direct h3 { font-size: 14px; font-weight: 650; margin-bottom: .7rem; }
+.moveon-contact .contact-direct > a { display: flex; align-items: center; gap: .85rem; padding-block: .8rem; color: #174c3c; }
+.moveon-contact .contact-direct > a > svg { flex-shrink: 0; }
+.moveon-contact .contact-direct > a > svg:last-child { margin-left: auto; }
+.moveon-contact .contact-direct > a:hover strong { text-decoration: underline; text-underline-offset: 4px; }
+.moveon-contact .contact-direct small { display: block; font-size: 10px; color: #626a60; margin-bottom: .2rem; }
+.moveon-contact .contact-direct strong { display: block; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.moveon-contact .contact-address { display: flex; align-items: start; gap: .8rem; padding-block: 1rem; font-size: 12px; line-height: 1.8; color: #545c56; }
+.moveon-contact .contact-address svg { flex-shrink: 0; margin-top: .2rem; }
+.moveon-contact .contact-managed-copy { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.8; margin-top: 1rem; color: #545c56; }
+.moveon-contact .contact-form-card { min-width: 0; border: 1px solid #dce2d6; border-radius: 16px; padding: 2rem; background: white; box-shadow: 0 12px 35px #173b2e05; }
+.moveon-contact .contact-form-number { font: 10px 'Red Hat Mono', monospace; letter-spacing: .09em; color: #64824f; }
+.moveon-contact .contact-form-heading h2 { font: 600 clamp(1.5rem,2vw,1.9rem)/1.3 Sora,sans-serif; letter-spacing: -.04em; margin-block: .8rem; }
+.moveon-contact .contact-required { font-size: 10px; color: #626a60; margin-top: .8rem; }
+.moveon-contact .contact-enquiry-form { display: grid; grid-template-columns: 1fr 1fr; gap: 1.15rem 1rem; margin-top: 1.6rem; }
+.moveon-contact .contact-enquiry-form > label:not(:has([type=checkbox])) { display: flex; flex-direction: column; gap: .5rem; min-width: 0; }
+.moveon-contact .contact-enquiry-form label > span:first-child { font-size: 12px; font-weight: 600; }
+.moveon-contact .contact-enquiry-form label small { font-size: 10px; font-weight: 400; line-height: 1.7; color: #626a60; }
+.moveon-contact .contact-enquiry-form :is(input:not([type=checkbox]),select,textarea) { width: 100%; min-width: 0; padding: .8rem .9rem; background: #fafbf8; border: 1px solid #dce2d6; border-radius: 8px; color: #202522; font-size: 13px; }
+.moveon-contact .contact-enquiry-form select { padding-right: 2rem; }
+.moveon-contact .contact-enquiry-form :is(input,textarea)::placeholder { color: #858c82; }
+.moveon-contact .contact-enquiry-form :is(input,select,textarea):focus { outline: 0; border-color: #174c3c; box-shadow: 0 0 0 3px #174c3c15; }
+.moveon-contact .contact-full { grid-column: 1/-1; }
+.moveon-contact .contact-enquiry-form > div > button[type=submit] { border-radius: 8px; min-height: 46px; font-size: 13px; }
+.moveon-contact .contact-enquiry-form > label:has([type=checkbox]) { padding-top: .5rem; font-size: 12px; font-weight: 400; line-height: 1.7; }
+.moveon-contact .contact-enquiry-form > label:has([type=checkbox]) > span { font-size: 12px; font-weight: 400; }
+.moveon-contact .contact-faq { padding-bottom: 4rem; }
+.moveon-contact .contact-faq details { padding: 1.25rem; background: white; border: 1px solid #dce2d6; border-radius: 10px; margin-top: 1.5rem; }
+.moveon-contact .contact-faq summary { cursor: pointer; font-size: 14px; font-weight: 600; color: #174c3c; }
+.moveon-contact .contact-faq details p { white-space: pre-wrap; font-size: 13px; line-height: 1.9; color: #545c56; margin-top: 1rem; }
+.moveon-contact .contact-bottom { background: #174c3c; color: white; }
+.moveon-contact .contact-bottom-content { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: 4rem; padding-block: 2.5rem; }
+.moveon-contact .contact-bottom .contact-eyebrow { color: #b8f58a; }
+.moveon-contact .contact-bottom h2 { font: 600 clamp(1.9rem,3vw,2.8rem)/1.2 Sora,sans-serif; letter-spacing: -.04em; margin-block: 1rem; }
+.moveon-contact .contact-bottom-content > div > p:last-child { font-size: 13px; color: #d1e3d6; }
+.moveon-contact .contact-next-links { display: grid; gap: .8rem; }
+.moveon-contact .contact-next-links a { display: flex; align-items: center; gap: 1rem; padding: 1.3rem; border: 1px solid #648979; border-radius: 10px; }
+.moveon-contact .contact-next-links a:hover { background: #235d49; }
+.moveon-contact .contact-next-links a > svg { flex-shrink: 0; color: #b8f58a; }
+.moveon-contact .contact-next-links a > svg:last-child { margin-left: auto; }
+.moveon-contact .contact-next-links strong { display: block; font-size: 14px; font-weight: 600; }
+.moveon-contact .contact-next-links small { display: block; font-size: 11px; color: #d1e3d6; margin-top: .4rem; }
+@media(max-width:900px) {
+  .moveon-contact .contact-hero { gap: 2rem; }
+  .moveon-contact .contact-workspace { gap: 2rem; grid-template-columns: 1fr 1.2fr; }
+  .moveon-contact .contact-enquiry-form { grid-template-columns: 1fr; }
+  .moveon-contact .contact-form-card { padding: 1.5rem; }
+  .moveon-contact .contact-bottom-content { gap: 2rem; }
+}
+@media(max-width:640px) {
+  .moveon-contact .contact-wrap { width: min(100% - 2.5rem,1180px); }
+  .moveon-contact .contact-hero { grid-template-columns: 1fr; padding-block: 2.5rem; }
+  .moveon-contact h1 { font-size: clamp(2.2rem,8vw,3rem); }
+  .moveon-contact .contact-intro { font-size: 16px; }
+  .moveon-contact .contact-workspace { grid-template-columns: 1fr; padding-bottom: 3rem; }
+  .moveon-contact .contact-topics { grid-template-columns: 1fr 1fr; gap: .5rem; }
+  .moveon-contact .contact-topics button { align-items: start; flex-direction: column; padding: .8rem; gap: .6rem; position: relative; }
+  .moveon-contact .contact-topics button > svg { position: absolute; top: 1rem; right: .8rem; }
+  .moveon-contact .contact-form-card { padding: 1.2rem; }
+  .moveon-contact .contact-bottom-content { grid-template-columns: 1fr; padding-block: 2rem; }
+}

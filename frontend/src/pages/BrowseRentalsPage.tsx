@@ -1,4 +1,5 @@
 import {useDirectory} from '../services/directory'
+import { equipmentInfo } from '../services/equipment';
 import { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Navbar } from '../components/Navbar';
@@ -16,9 +17,12 @@ const rentalUnits = {
 export function BrowseRentalsPage() {
   const {items: VEHICLES, message} = useCatalogue();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { selectedCity, openLocationModal } = useLocationContext();
+  const { selectedCity, serviceCities, openLocationModal } = useLocationContext();
 
-  const location = searchParams.get('location') ?? selectedCity;
+  const requestedLocation = searchParams.get('location');
+  const location = requestedLocation === 'All' ? 'All' : serviceCities.find((city) =>
+    city.name.toLowerCase() === requestedLocation?.toLowerCase(),
+  )?.name ?? (selectedCity || 'All');
   const vehicleType = searchParams.get('type') || 'All';
   const duration = searchParams.get('duration') || 'All';
   const date = searchParams.get('startDate') ?? '';
@@ -63,7 +67,7 @@ export function BrowseRentalsPage() {
 
   const filteredVehicles = useMemo(() => {
     const result = VEHICLES.filter((v) => {
-      if (location !== 'All' && v.city !== location) return false;
+      if (location !== 'All' && v.city.toLowerCase() !== location.toLowerCase()) return false;
       if (vehicleType !== 'All' && v.type !== vehicleType) return false;
       if (startDate && startDate < v.availableFromDate) return false;
       if (duration !== 'All' && !v.durations.includes(duration as 'Daily' | 'Weekly' | 'Monthly' | 'Event')) {
@@ -72,7 +76,7 @@ export function BrowseRentalsPage() {
       if (maxPrice < 5000 && (!Number.isFinite(v.daily) || v.daily > maxPrice)) return false;
       if (tier !== 'All' && !Number.isFinite(v.daily)) return false;
       if (reqGenerator && !v.generator) return false;
-      if(equipment&&!v.specs.some(s=>s.title.toLowerCase()===equipment.replaceAll('_',' ')))return false;
+      if(equipment&&!v.equipmentKeys.includes(equipment))return false;
       if (reqWater && !v.water) return false;
       if (reqElectrical && !v.electrical) return false;
       if (reqChiller && !v.chiller) return false;
@@ -167,7 +171,7 @@ export function BrowseRentalsPage() {
                 <h3 className="text-label-lg text-on-surface" data-design-text-token="label-lg">
                   Equipment &amp; Utilities
                 </h3>
-                {directory&&<select className="w-full rounded-lg border-outline-variant text-sm" aria-label="Equipment" value={equipment} onChange={e=>setEquipment(e.target.value)}><option value="">All equipment</option>{directory.options.filter(o=>o.group!=='category').map(o=><option value={o.name} key={o.name}>{o.label||o.name.replaceAll('_',' ')}</option>)}</select>}<label className="flex items-center gap-2.5 cursor-pointer">
+                {directory&&<select className="w-full rounded-lg border-outline-variant text-sm" aria-label="Equipment" value={equipment} onChange={e=>setEquipment(e.target.value)}><option value="">All equipment</option>{directory.options.filter(o=>o.group!=='category' && o.visible!=='no').map(o=><option value={o.name} key={o.name}>{equipmentInfo(o.name, directory.equipment).label}</option>)}</select>}<label className="flex items-center gap-2.5 cursor-pointer">
                   <input
                     type="checkbox"
                     id="flt-generator"

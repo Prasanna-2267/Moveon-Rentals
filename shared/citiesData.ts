@@ -23,6 +23,14 @@ export interface CityConfig {
   landmarkId: Exclude<LandmarkId, 'generic'>;
 }
 
+export function isLandmarkId(value: unknown): value is LandmarkId {
+  return value === 'generic' || POPULAR_CITIES.some(({ landmarkId }) => landmarkId === value);
+}
+
+export function locationLandmark(city: string, icon?: unknown): LandmarkId {
+  return isLandmarkId(icon) ? icon : findPopularCityConfig(city)?.landmarkId ?? 'generic';
+}
+
 export interface CityRecommendation {
   city: string;
   headline: string;

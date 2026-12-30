@@ -19,6 +19,8 @@ export function localAdminAuth(now = Date.now) {
       cookie + '=' + v + '; Path=/api/admin; HttpOnly; SameSite=Strict; Max-Age=' + age,
     );
   return {
+    provider: 'local',
+    configured: true,
     code,
     async login({ name, password }, res, db) {
       ensure(
@@ -57,6 +59,9 @@ export function localAdminAuth(now = Date.now) {
       const user = sessions.get(token(req));
       ensure(user && user.expires > now(), 401, 'Sign in to access listing requests.');
       return user;
+    },
+    display(user) {
+      return user.admin;
     },
     logout(req, res) {
       sessions.delete(token(req));

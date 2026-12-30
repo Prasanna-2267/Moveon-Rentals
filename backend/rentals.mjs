@@ -1,6 +1,7 @@
-import { ensure } from './errors.mjs';
-import { today } from '../shared/enquiries.ts';
+import { ensure, RequestError } from './errors.mjs';
+import { canProceedToBook, today } from '../shared/enquiries.ts';
 import { uploads } from '../shared/listingValidation.ts';
+import { rentalUnits } from '../shared/rentalPricing.ts';
 import { inspectFile } from './verify-file.mjs';
 
 export const required = (v) => {
@@ -28,7 +29,8 @@ export function amount(v) {
 }
 export function revision(row, b) {
   ensure(row, 404);
-  ensure(row.revision === b.revision, 409, 'This record was already changed. Reload before continuing.');
+  if (row.revision !== b.revision)
+    throw new RequestError(409, 'This record was already changed. Reload before continuing.', { conflict: 'revision' });
 }
 export async function create(q, section, prefix, status, data, links = {}) {
   return (
@@ -110,7 +112,7 @@ export function totals(row, entries) {
   const netOwner = owner - payout - direct + sum('owner_remittance');
   const payable = Math.max(0, netOwner);
   const ownerReceivable = Math.max(0, -netOwner);
-  const depositDue = row.status === 'cancelled' ? 0 : Math.max(0, d.deposit - sum('deposit'));
+  const depositDue = 0;
   return {
     rent,
     owner,
@@ -122,6 +124,8 @@ export function totals(row, entries) {
     collected,
     paid,
     balance,
+    rentalRefundDue: row.status === 'cancelled' ? Math.max(0, -balance) : 0,
+    cancelledDepositHeld: row.status === 'cancelled' ? Math.max(0, held) : 0,
     held,
     depositDue,
     depositCollected: sum('deposit'),
@@ -159,6 +163,8 @@ export async function safeRemoval(q, id, documents) {
   const bookings = await q("SELECT * FROM moveon.operations WHERE section='bookings' AND listing_id=$1", id);
   for (const r of bookings) {
     ensure(!['confirmed', 'active'].includes(r.status), 409, 'There is an open rental.');
+    ensure(!r.data.paymentHoldUntil || Date.parse(r.data.paymentHoldUntil) <= Date.now(), 409,
+      'Wait for the Razorpay payment link to settle or expire before removing the listing.');
     if (documents) {
       const t = totals(r, await q('SELECT * FROM moveon.operations WHERE booking_id=$1', r.id));
       ensure(
@@ -181,19 +187,23 @@ export async function safeRemoval(q, id, documents) {
     }
   }
 }
-async function reserve(q, r, expires = null) {
-  const { start, end } = r.data;
+export const rentalBufferDays = 3;
+
+export async function reservationConflict(q, listingId, start, end, except = null) {
+  return (await q(`SELECT reference FROM moveon.operations o WHERE listing_id=$1 AND id IS DISTINCT FROM $2::uuid
+    AND ((section='bookings' AND status='active' AND data->>'end'<$3) OR EXISTS(
+      SELECT 1 FROM moveon.reserved_days WHERE operation=o.id AND day BETWEEN $4 AND $5
+        AND (expires IS NULL OR expires>now()))) LIMIT 1`, listingId, except, today(), start, end))[0];
+}
+
+export async function reserve(q, r, expires = null) {
+  const { logisticsBufferDays = 0 } = r.data;
+  const start = add(r.data.start, -logisticsBufferDays);
+  const end = add(r.data.end, logisticsBufferDays);
   await q('SELECT id FROM moveon.listings WHERE id=$1 FOR NO KEY UPDATE', r.listing_id);
-  await q('DELETE FROM moveon.reserved_days WHERE operation=$1 OR expires<=now()', r.id);
-  const [conflict] = await q(
-    "SELECT reference FROM moveon.operations o WHERE listing_id=$1 AND id<>$2 AND ((status='active' AND data->>'end'<$3) OR EXISTS(SELECT 1 FROM moveon.reserved_days WHERE operation=o.id AND day BETWEEN $4 AND $5)) LIMIT 1",
-    r.listing_id,
-    r.id,
-    today(),
-    start,
-    end,
-  );
+  const conflict = await reservationConflict(q, r.listing_id, start, end, r.id);
   ensure(!conflict, 409, 'Unavailable. Check ' + conflict?.reference);
+  await q('DELETE FROM moveon.reserved_days WHERE listing_id=$2 AND (operation=$1 OR expires<=now())', r.id, r.listing_id);
   await q(
     'INSERT INTO moveon.reserved_days SELECT $1,$2::date+i,$4,$5 FROM generate_series(0,$3::date-$2::date) i',
     r.listing_id,
@@ -203,7 +213,7 @@ async function reserve(q, r, expires = null) {
     expires,
   );
 }
-async function evidence(q, r, b, admin, maxBytes = uploads.maxBytes) {
+async function evidence(q, r, b, admin, maxBytes, storeEvidence) {
   if (!b.file) return;
   ensure(typeof b.file === 'string', 422);
   const bytes = Buffer.from(b.file, 'base64');
@@ -213,13 +223,16 @@ async function evidence(q, r, b, admin, maxBytes = uploads.maxBytes) {
     { kind: photo ? 'photos' : 'documents', mime: b.mime, bytes: bytes.length },
     bytes,
   );
+  const mime = photo ? 'image/jpeg' : b.mime;
+  const objectKey = storeEvidence ? await storeEvidence(clean, mime) : null;
   await q(
-    'INSERT INTO moveon.evidence(operation,purpose,admin,mime,bytes) VALUES($1,$2,$3,$4,$5)',
+    'INSERT INTO moveon.evidence(operation,purpose,admin,mime,bytes,object_key) VALUES($1,$2,$3,$4,$5,$6)',
     r.id,
     b.action || 'proof',
     admin,
-    photo ? 'image/jpeg' : b.mime,
-    clean,
+    mime,
+    objectKey ? null : clean,
+    objectKey,
   );
 }
 function dates(b) {
@@ -229,7 +242,34 @@ function dates(b) {
   ensure(days >= 1 && days <= 3660, 422, 'Check rental dates.');
   return { start, end, days };
 }
-export async function rental(q, b, admin, config, finance) {
+export function checkVehicleDates(input, vehicle, monthDays) {
+  const range = dates(input);
+  const units = { days: 1, weeks: 7, months: monthDays };
+  ensure(range.start >= today(), 422, 'Choose today or a later date.');
+  ensure(!vehicle.available_from || range.start >= vehicle.available_from, 409, 'The truck is not available from that date.');
+  ensure(range.days >= vehicle.min_duration * units[vehicle.min_unit] &&
+    (!vehicle.max_duration || range.days <= vehicle.max_duration * units[vehicle.max_unit]),
+    422, 'Dates are outside the vehicle rental duration limits.');
+  return range;
+}
+
+async function listingRate(q, listingId, period) {
+  return (await q(
+    `SELECT r.*,l.min_duration,l.min_unit,l.max_duration,l.max_unit,l.available_from::text,l.owner_id
+     FROM moveon.rates r JOIN moveon.listings l ON l.id=r.listing_id
+     WHERE r.listing_id=$1 AND r.period=$2 AND l.status='published' AND NOT r.needs_recheck FOR SHARE OF l,r`,
+    listingId, period,
+  ))[0];
+}
+
+const rateValue = (rate) => rate.quote_required ? 'quote' : String(Number(rate.customer_paise));
+export function cancellationDetails(row) {
+  if (row.status !== 'cancelled') return null;
+  const { cancelled, cancelledBy, cancellation } = row.data;
+  return { date: cancelled ?? null, by: cancelledBy ?? null, note: cancellation ?? null };
+}
+
+export async function rental(q, b, admin, config, finance, storeEvidence, checkoutHold = null, closePaymentLink) {
   const action = b.action;
   if (action === 'block') {
     const [l] = await q('SELECT * FROM moveon.listings WHERE id=$1', b.listing_id);
@@ -241,13 +281,15 @@ export async function rental(q, b, admin, config, finance) {
           : Date.now() + Number(config.holdMinutes || 1440) * 60000
         : null;
     ensure(expiry === null || expiry > Date.now(), 422, 'Enter a future hold expiry.');
+    const range = dates(b);
+    ensure(range.start >= today(), 422, 'Choose today or a later date.');
     const r = await create(
       q,
       'calendar',
       'BLK',
       b.kind,
       {
-        ...dates(b),
+        ...range,
         title: l.title,
         city: l.city,
         category: l.category,
@@ -264,6 +306,8 @@ export async function rental(q, b, admin, config, finance) {
     if (b.enquiry_id) {
       [source] = await q('SELECT * FROM moveon.enquiries WHERE id=$1 FOR UPDATE', b.enquiry_id);
       ensure(source, 404);
+      const [existing] = await q("SELECT id,reference FROM moveon.operations WHERE section='bookings' AND enquiry_id=$1", source.id);
+      if (existing) throw new RequestError(409, `Already converted to ${existing.reference}.`, { bookingId: existing.id });
       b = {
         ...b,
         listing_id: b.listing_id || source.listing_id,
@@ -274,17 +318,19 @@ export async function rental(q, b, admin, config, finance) {
     }
     const [l] = await q("SELECT * FROM moveon.listings WHERE id=$1 AND status='published'", b.listing_id);
     ensure(l, 422, 'Select a published vehicle.');
+    ensure((await q("SELECT 1 FROM moveon.operations WHERE section='locations' AND status='active' AND lower(data->>'name')=lower($1)", l.city)).length,
+      409, 'This vehicle’s city is outside Moveon’s current service area.');
     let customer = b.customer_id;
     if (b.enquiry_id) {
       const e = source;
       revision(e, b);
       ensure(
-        !['converted', 'cancelled', 'closed'].includes(e.status) && (!e.listing_id || e.listing_id === l.id),
+        !e.listing_id || e.listing_id === l.id,
         409,
         'Check the enquiry and vehicle.',
       );
+      ensure(canProceedToBook(e.source, e.status), 409, 'Follow up on an open enquiry before proceeding to book.');
       customer = e.customer_id;
-      await q("UPDATE moveon.enquiries SET status='converted',revision=revision+1 WHERE id=$1", e.id);
     }
     if (!customer) {
       ensure(/^\+[1-9]\d{7,14}$/.test(b.phone), 422, 'Include the country code.');
@@ -307,15 +353,23 @@ export async function rental(q, b, admin, config, finance) {
         'Select an active admin.',
       );
     ensure(['daily', 'weekly', 'monthly', 'event'].includes(b.period), 422, 'Select the rental type.');
-    const initialStatus = b.status === 'awaiting_confirmation' ? 'awaiting_confirmation' : 'draft';
+    const vehicleEnquiry = source?.source === 'vehicle';
+    const rate = vehicleEnquiry ? await listingRate(q, l.id, b.period) : null;
+    if (vehicleEnquiry) ensure(rate && (rate.quote_required || Number(rate.customer_paise) > 0), 409, 'The truck or rental rate is unavailable.');
+    const range = rate ? checkVehicleDates(b, rate, Number(config.monthDays || 30)) : dates(b);
+    if (b.confirmBooking === true) {
+      ensure(!source, 422, 'Proceed to book, then confirm the enquiry booking.');
+      ensure(range.start >= today(), 422, 'Choose today or a later date.');
+    }
+    const initialStatus = vehicleEnquiry || b.status === 'awaiting_confirmation' ? 'awaiting_confirmation' : 'draft';
     const initialAgreement = b.agreement === 'not_required' ? 'not_required' : 'pending';
-    return create(
+    const booking = await create(
       q,
       'bookings',
       'BKG',
       initialStatus,
       {
-        ...dates(b),
+        ...range,
         period: b.period,
         city: l.city,
         title: l.title,
@@ -324,14 +378,26 @@ export async function rental(q, b, admin, config, finance) {
         assigned: b.assigned || admin,
         terms: b.terms || '',
         agreement: initialAgreement,
-        deposit: Number(l.deposit_paise),
+        deposit: 0,
         tax: amount(b.tax || 0),
         advance: 0,
         owner: 0,
         rent: 0,
+        ...(rate ? { enquiryRate: rateValue(rate) } : {}),
       },
       { customer_id: customer, listing_id: l.id, owner_id: l.owner_id, enquiry_id: b.enquiry_id || null },
     );
+    if (source) {
+      await q("UPDATE moveon.enquiries SET status='converted',revision=revision+1 WHERE id=$1", source.id);
+      await q("INSERT INTO moveon.enquiry_history(enquiry_id,admin_id,status,note) VALUES($1,$2,'converted',$3)",
+        source.id, admin, `Booking ${booking.reference} created`);
+    }
+    if (b.confirmBooking === true) {
+      // Any failure rolls back the booking, customer and reservation together.
+      return rental(q, { action: 'confirm', id: booking.id, revision: booking.revision, confirmBooking: true },
+        admin, config, finance, storeEvidence);
+    }
+    return booking;
   }
   const [r] = await q(
     "SELECT * FROM moveon.operations WHERE id=$1 AND section IN ('calendar','bookings') FOR UPDATE",
@@ -340,6 +406,8 @@ export async function rental(q, b, admin, config, finance) {
   revision(r, b);
   let status = r.status;
   const d = r.data;
+  ensure((['cancel', 'return'].includes(action) && closePaymentLink) || !d.paymentHoldUntil || Date.parse(d.paymentHoldUntil) <= Date.now(), 409,
+    'A Razorpay payment link is holding these dates. Wait for payment or link expiry before changing the booking.');
   if (r.section === 'calendar') {
     ensure(action === 'release' && status !== 'released', 422);
     required(b.reason);
@@ -353,10 +421,11 @@ export async function rental(q, b, admin, config, finance) {
   const entries = await q('SELECT * FROM moveon.operations WHERE booking_id=$1', r.id);
   const t = totals(r, entries);
   if (action === 'confirm' || action === 'edit') {
+    const hasAdvance = b.advance !== undefined && b.advance !== '';
     ensure(['pending', 'draft', 'awaiting_confirmation', 'confirmed', 'active'].includes(status), 403);
     if (!finance) {
       ensure(
-        !b.advance && !b.dueDate && !b.quotedOwner && !b.quotedPrice && !b.tax && !b.discount,
+        !hasAdvance && !b.dueDate && !b.quotedOwner && !b.quotedPrice && !b.tax && !b.discount,
         403,
         'Finance permission required for quotes or payment terms.',
       );
@@ -373,25 +442,35 @@ export async function rental(q, b, admin, config, finance) {
         'Finance permission required to edit quotes or discounted bookings.',
       );
       required(b.reason);
-      const range = dates(b);
+      let range = dates(b);
+      if (d.enquiryRate !== undefined && status === 'awaiting_confirmation') {
+        const rate = await listingRate(q, r.listing_id, d.period);
+        ensure(rate, 409, 'The truck or rental rate is unavailable.');
+        range = checkVehicleDates(b, rate, Number(config.monthDays || 30));
+      }
       ensure(
         status !== 'active' || (range.start === d.start && range.end >= d.end),
         422,
         'Only extend an active rental.',
       );
       Object.assign(d, range, { terms: b.terms ?? d.terms });
+      if (hasAdvance) {
+        d.advance = amount(b.advance);
+        d.advanceAgreed = true;
+      }
+      if (b.dueDate) d.dueDate = date(b.dueDate);
     } else ensure(['pending', 'draft', 'awaiting_confirmation'].includes(status), 409);
     if (action === 'confirm') {
       // Serialize before reading the rate. Upgrading two shared listing locks can deadlock.
       await q('SELECT id FROM moveon.listings WHERE id=$1 FOR NO KEY UPDATE', r.listing_id);
-      const [rate] = await q(
-        "SELECT r.*,l.min_duration,l.min_unit,l.max_duration,l.max_unit,l.available_from::text FROM moveon.rates r JOIN moveon.listings l ON l.id=r.listing_id WHERE r.listing_id=$1 AND r.period=$2 AND l.status='published' AND NOT r.needs_recheck AND l.owner_id=$3 FOR SHARE",
-        r.listing_id,
-        d.period,
-        r.owner_id,
-      );
-      ensure(rate, 422, 'Check the listing, rental type and pricing.');
+      const rate = await listingRate(q, r.listing_id, d.period);
+      ensure(rate && rate.owner_id === r.owner_id, 422, 'Check the listing, rental type and pricing.');
+      if (d.enquiryRate !== undefined) checkVehicleDates(d, rate, Number(config.monthDays || 30));
+      const reviewedRate = b.reviewedRate ?? d.enquiryRate;
+      if (reviewedRate !== undefined && rateValue(rate) !== String(reviewedRate))
+        throw new RequestError(409, 'The rental rate changed. Review the current rate before confirming.', { conflict: 'rate' });
       if (rate.quote_required) {
+        ensure(b.confirmBooking !== true, 422, 'This rental requires an agreed quote. Open the full booking form to continue.');
         ensure(finance, 403, 'Finance permission required to confirm quoted bookings.');
         required(b.reason);
       }
@@ -409,6 +488,7 @@ export async function rental(q, b, admin, config, finance) {
         : rate.commission_type === 'fixed'
           ? 'Fixed ' + Number(rate.commission_value) / 100 + ' INR'
           : rate.commission_value + '% of owner rate';
+      d.logisticsBufferDays = rentalBufferDays;
       status = 'confirmed';
     }
     if (!['pending', 'draft', 'awaiting_confirmation'].includes(status)) {
@@ -425,25 +505,25 @@ export async function rental(q, b, admin, config, finance) {
           'Exceeds maximum rental duration. Confirm with a reason to override.',
         );
       }
-      const units =
-        d.period === 'event'
-          ? 1
-          : Math.ceil(d.days / { daily: 1, weekly: 7, monthly: d.monthDays }[d.period]);
+      const units = rentalUnits(d.days, d.period, d.monthDays);
       d.owner = units * d.unitOwner;
       d.rent = units * d.unitPrice;
       ensure(Number.isSafeInteger(d.rent) && d.rent > 0, 422);
-      d.advance = b.advance
-        ? amount(b.advance)
-        : action === 'edit'
-          ? d.advance
-          : Math.round((d.rent * Number(config.advancePercent || 0)) / 100);
-      ensure(d.advance <= d.rent, 422);
+      if (action === 'confirm' && hasAdvance) {
+        d.advance = amount(b.advance);
+        d.advanceAgreed = true;
+      } else if (action === 'confirm' && !d.advanceAgreed) {
+        d.advance = Math.round((d.rent * Number(config.advancePercent || 0)) / 100);
+      }
+      ensure(d.advance <= d.rent, 422, 'Agreed advance cannot exceed the rental amount.');
       d.dueDate = b.dueDate
         ? date(b.dueDate)
-        : action !== 'edit' && config.dueDays
+        : action !== 'edit' && !d.dueDate && config.dueDays
           ? add(today(), Number(config.dueDays))
           : d.dueDate;
-      await reserve(q, r);
+      if (checkoutHold) d.paymentHoldUntil = checkoutHold;
+      await reserve(q, r, checkoutHold);
+      if (checkoutHold) status = 'awaiting_confirmation';
     }
   } else if (action === 'cancel') {
     ensure(['pending', 'draft', 'awaiting_confirmation', 'confirmed'].includes(status), 409);
@@ -458,6 +538,8 @@ export async function rental(q, b, admin, config, finance) {
     d.reason = required(b.reason);
     d.cancellation = required(b.cancellation);
     d.cancelled = today();
+    d.cancelledBy = 'moveon';
+    delete d.paymentHoldUntil;
     d.fee = amount(b.fee || 0);
     d.ownerFee = amount(b.ownerFee || 0);
     ensure(d.fee >= d.ownerFee, 422);
@@ -491,6 +573,11 @@ export async function rental(q, b, admin, config, finance) {
       ensure(!(unsigned || unpaid) || b.confirm, 409, 'Pending agreement or payment. Confirm to proceed.');
       await reserve(q, r);
     }
+    if (!hand && closePaymentLink) {
+      await closePaymentLink(r.id);
+      await q('DELETE FROM moveon.reserved_days WHERE operation=$1 AND expires IS NOT NULL', r.id);
+      delete d.paymentHoldUntil;
+    }
     const time = b.time ? new Date(b.time + '+05:30') : new Date();
     ensure(
       Number.isFinite(+time) && time <= new Date() && (hand || time >= new Date(d.handover.time)),
@@ -514,15 +601,18 @@ export async function rental(q, b, admin, config, finance) {
     const returned = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kolkata' }).format(
       new Date(d.return.time),
     );
-    await q('DELETE FROM moveon.reserved_days WHERE operation=$1 AND day>$2', r.id, returned);
+    const blockedUntil = add(returned, d.logisticsBufferDays ?? 0);
+    await q('SELECT id FROM moveon.listings WHERE id=$1 FOR NO KEY UPDATE', r.listing_id);
+    await q('DELETE FROM moveon.reserved_days WHERE operation=$1 AND day>$2', r.id, blockedUntil);
     await q(
-      'INSERT INTO moveon.reserved_days(listing_id,day,operation) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',
+      'INSERT INTO moveon.reserved_days(listing_id,day,operation) SELECT $1,$2::date+i,$3 FROM generate_series(0,$4::date-$2::date) i ON CONFLICT DO NOTHING',
       r.listing_id,
       returned,
       r.id,
+      blockedUntil,
     );
   }
-  await evidence(q, r, b, admin, Math.min(uploads.maxBytes, Number(config?.fileMB || 10) * 1048576));
+  await evidence(q, r, b, admin, Math.min(uploads.maxBytes, Number(config?.fileMB || 10) * 1048576), storeEvidence);
   const result = await save(q, r, status, d);
   const after = totals(result, entries);
   ensure(
@@ -532,12 +622,15 @@ export async function rental(q, b, admin, config, finance) {
     422,
     'Resolve financial adjustments first.',
   );
+  if (action === 'cancel' && closePaymentLink) await closePaymentLink(r.id);
   return result;
 }
 
-export async function movement(q, b, admin, superAdmin, config = {}) {
+export async function movement(q, b, admin, superAdmin, config = {}, storeEvidence, requireGateway = false) {
   const [r] = await q("SELECT * FROM moveon.operations WHERE section='bookings' AND id=$1 FOR UPDATE", b.id);
   revision(r, b);
+  ensure(!r.data.paymentHoldUntil || Date.parse(r.data.paymentHoldUntil) <= Date.now(), 409,
+    'Wait for the Razorpay payment link to settle or expire before changing payments.');
   required(b.reason);
   ensure(
     ['confirmed', 'active', 'completed', 'cancelled'].includes(r.status),
@@ -545,6 +638,13 @@ export async function movement(q, b, admin, superAdmin, config = {}) {
     'Confirm the booking first.',
   );
   const entries = await q('SELECT * FROM moveon.operations WHERE booking_id=$1', r.id);
+  const receiptKind = b.action === 'settle'
+    ? b.status === 'received' && entries.find((entry) => entry.id === b.entry)?.data.kind
+    : b.kind;
+  if (['advance', 'balance', 'additional', 'deposit'].includes(receiptKind)) {
+    ensure(!requireGateway && !(await q('SELECT 1 FROM moveon.booking_checkout WHERE booking_id=$1 LIMIT 1', r.id)).length,
+      409, 'Customer payments are recorded automatically after Razorpay verifies them.');
+  }
   const t = totals(r, entries);
   const reservedPayouts = entries.filter(
     (e) => e.data.kind === 'payout' && ['pending', 'processing', 'on_hold'].includes(e.status),
@@ -615,6 +715,7 @@ export async function movement(q, b, admin, superAdmin, config = {}) {
       { ...b, action: 'proof' },
       admin,
       Math.min(uploads.maxBytes, Number(config?.fileMB || 10) * 1048576),
+      storeEvidence,
     );
     await save(q, r, r.status, r.data);
     return result;
@@ -771,6 +872,7 @@ export async function movement(q, b, admin, superAdmin, config = {}) {
     { ...b, action: 'proof' },
     admin,
     Math.min(uploads.maxBytes, Number(config?.fileMB || 10) * 1048576),
+    storeEvidence,
   );
   await save(q, r, r.status, r.data);
   return entry;

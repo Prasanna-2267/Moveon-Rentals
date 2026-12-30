@@ -5,6 +5,7 @@ export interface Row {
   full_name: string;
   category: string;
   review_required?: boolean;
+  saved_draft?: boolean;
   status: string;
   submitted_at: string;
   reference: string;
@@ -20,10 +21,12 @@ export interface Rate {
   needs_recheck: boolean;
 }
 export interface Detail {
+  publicationDraft?: { photos: string[]; savedAt: string } | null;
+  canSavePublicationDraft?: boolean;
   defaults?: Record<string, string>;
   editToken?: string;
   hasDocuments: boolean;
-  listing: Row & { revision: number; summary: string; description: string };
+  listing: Row & { revision: number; summary: string; description: string; submission_version?: number };
   owner: Record<string, string>;
   matches: Record<string, string>[];
   files: {
@@ -40,8 +43,24 @@ export interface Detail {
   rates: Rate[];
   transitions: string[];
 }
+export class AdminRequestError extends Error {
+  readonly fields?: Record<string, string>;
+  readonly status: number;
+  constructor(status: number, message: string, fields?: Record<string, string>) {
+    super(message);
+    this.status = status;
+    this.fields = fields;
+  }
+}
+
 export async function admin<T>(path: string, data?: unknown): Promise<T> {
-  const r = await fetch(path === 'login' ? '/api/local-login' : '/api/admin/' + path, {
+  const url =
+    path === 'login'
+      ? '/api/local-login'
+      : path === 'provider'
+        ? '/api/auth/provider'
+        : '/api/admin/' + path;
+  const r = await fetch(url, {
     method: data ? 'POST' : 'GET',
     body: JSON.stringify(data),
     headers: { 'Content-Type': 'application/json' },
@@ -52,9 +71,19 @@ export async function admin<T>(path: string, data?: unknown): Promise<T> {
   const v = await r.json();
   if (!r.ok) {
     if (r.status === 401 && path !== 'login') window.dispatchEvent(new Event('admin-expired'));
-    throw Error(v.message);
+    throw new AdminRequestError(r.status, v.message, v.fields);
   }
   return v;
+}
+
+export function createCommandKeys() {
+  const keys = new Map<string, string>();
+  return (section: string, body: Record<string, unknown>) => {
+    const payload = JSON.stringify([section, body]);
+    const key = keys.get(payload) ?? crypto.randomUUID();
+    keys.set(payload, key);
+    return key;
+  };
 }
 export const human = (s: string) => s.replaceAll('_', ' ').replace(/^./, (c) => c.toUpperCase());
 export const money = (v: number | null) =>

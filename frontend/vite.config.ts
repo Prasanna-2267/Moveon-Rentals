@@ -4,7 +4,7 @@ import { defineConfig } from 'vite';
 
 // https://vite.dev/config/
 export default defineConfig({
-  envDir: fileURLToPath(new URL('../', import.meta.url)),
+  envDir: fileURLToPath(new URL('./', import.meta.url)),
   plugins: [react()],
   server: {
     fs: {

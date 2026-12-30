@@ -1,15 +1,75 @@
-import { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
-import { AdminGate, AdminRequests } from '../components/AdminRequests';
-import { useInbox } from '../services/useInbox';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Clock,
+  Inbox,
+  MapPin,
+  PauseCircle,
+  Truck,
+  Trash2,
+  XCircle,
+} from 'lucide-react';
+import { AdminRequests } from '../components/AdminRequests';
 import { Operations } from '../components/Operations';
-import { tabs as PRIMARY_NAV, type Filters, type ResponseData } from '../services/operations';
+import { AdminSelect } from '../components/admin/AdminSelect';
+import { AdminAuthScreen } from '../components/admin/auth/AdminAuthScreen';
+import { AdminShell } from '../components/admin/layout/AdminShell';
+import { AdminSegmentedTabs, type SegmentedTabItem } from '../components/admin/ui/AdminSegmentedTabs';
 import { admin } from '../services/admin';
-export function AdminDashboardPage() {
-  return <AdminGate>{(name, logout) => <Dashboard name={name} logout={logout} />}</AdminGate>;
+import { useLocationContext } from '../context/locationContextStore';
+import { hiddenAdminSections, tabs, type Filters } from '../services/operations';
+
+const PRIMARY_NAV = tabs.filter(({ id }) => !hiddenAdminSections.has(id));
+import { useInbox } from '../services/useInbox';
+
+const NAV_GROUPS: { title: string; ids: string[] }[] = [
+  { title: 'Overview', ids: ['dashboard', 'notifications'] },
+  { title: 'Core Operations', ids: ['vehicles', 'enquiries', 'bookings', 'calendar'] },
+  { title: 'Partners & Finance', ids: ['owners', 'customers', 'finance'] },
+  { title: 'Configuration', ids: ['options', 'locations'] },
+];
+
+const LOCATION_SECTIONS = new Set(['vehicles', 'bookings', 'calendar', 'enquiries', 'owners', 'customers']);
+
+const SECTION_SUBTITLES: Record<string, string> = {
+  dashboard: 'Marketplace overview',
+  notifications: 'System notification log and unread alerts',
+  vehicles: 'Fleet inventory, owner listing requests, and review approvals',
+  enquiries: 'Customer leads, event requests, and owner availability tracking',
+  bookings: 'Active rentals, handovers, agreements, and return schedules',
+  calendar: 'Fleet availability schedule and date blocks',
+  owners: 'Registered vehicle partners, verification, and payouts',
+  customers: 'Customer directory, bookings, and enquiry history',
+  finance: 'Customer payments and owner settlements',
+  options: 'Vehicle categories and commercial kitchen equipment options',
+  locations: 'Service cities, states, and coverage areas',
+};
+
+interface VehicleSubviewDef extends SegmentedTabItem {
+  requiresOwners?: boolean;
 }
+
+const PRIMARY_VEHICLE_VIEWS: VehicleSubviewDef[] = [
+  {
+    id: 'requests',
+    label: 'Listing Requests',
+    icon: <Inbox className="w-3.5 h-3.5" />,
+    requiresOwners: true,
+  },
+  { id: 'fleet', label: 'All Vehicles', icon: <Truck className="w-3.5 h-3.5" /> },
+  { id: 'submitted', label: 'Pending Approvals', icon: <Clock className="w-3.5 h-3.5" /> },
+  { id: 'published', label: 'Published', icon: <CheckCircle2 className="w-3.5 h-3.5" /> },
+  { id: 'inactive', label: 'Inactive', icon: <PauseCircle className="w-3.5 h-3.5" /> },
+  { id: 'rejected', label: 'Rejected', icon: <XCircle className="w-3.5 h-3.5" /> },
+  { id: 'deleted', label: 'Deleted', icon: <Trash2 className="w-3.5 h-3.5" /> },
+];
+
+export function AdminDashboardPage() {
+  return <AdminAuthScreen>{(name, logout) => <Dashboard name={name} logout={logout} />}</AdminAuthScreen>;
+}
+
 function Dashboard({ name, logout }: { name: string; logout: () => void }) {
-  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [activeTab, setActiveTab] = useState('dashboard');
   const [access, setAccess] = useState<string[]>([]);
   const [error, setError] = useState('');
@@ -17,216 +77,206 @@ function Dashboard({ name, logout }: { name: string; logout: () => void }) {
   const [unreadNotices, setUnreadNotices] = useState(0);
   const [savedFilters, setSavedFilters] = useState<Record<string, Filters>>({});
   const [jumpTick, setJumpTick] = useState(0);
+  const [allLocations, setAllLocations] = useState(false);
+  const [vehicleDetailScope, setVehicleDetailScope] = useState('');
+  const { selectedCity, serviceCities, selectCity } = useLocationContext();
+  const primaryVehicleTabs = PRIMARY_VEHICLE_VIEWS.filter(
+    (v) => (!v.requiresOwners || access.includes('owners')) &&
+      (v.id !== 'deleted' || access.includes('deleteListings')),
+  );
+  const activeVehicleView = primaryVehicleTabs.some((t) => t.id === vehicleView)
+    ? vehicleView
+    : 'fleet';
+  const adminLocation = allLocations ? '' : selectedCity;
+  const locationScope = LOCATION_SECTIONS.has(activeTab) ? adminLocation : undefined;
+  const vehicleScope = activeTab + ':' + activeVehicleView + ':' + jumpTick + ':' + adminLocation;
+  const viewingVehicle = vehicleDetailScope === vehicleScope;
+  const setVehicleDetail = useCallback((opened: boolean) => {
+    setVehicleDetailScope(opened ? vehicleScope : '');
+  }, [vehicleScope]);
+  const configuredCities = new Map(serviceCities.map(({ name, state }) => [name, state]));
+  const locationOptions = [
+    { id: '', label: 'All locations' },
+    ...[...configuredCities.keys()].sort((a, b) => a.localeCompare(b)).map((city) => ({
+      id: city,
+      label: city,
+    })),
+  ];
+
   const refreshNotices = (p: string[]) => {
     if (!p.includes('notifications')) return;
-    admin<ResponseData>('ops/notifications')
-      .then((d) => setUnreadNotices(d.rows.filter((r) => !r.read).length))
+    admin<{ count: number }>('ops/notifications?unreadCount=1')
+      .then((d) => setUnreadNotices(d.count))
       .catch(() => {});
   };
+
   useEffect(() => {
     admin<string[]>('ops/access')
       .then((p) => {
         setAccess(p);
         setActiveTab(PRIMARY_NAV.find((t) => p.includes(t.id))?.id || '');
+        if (!p.includes('owners')) {
+          setView((prev) => (prev === 'requests' ? 'fleet' : prev));
+        }
         refreshNotices(p);
       })
       .catch((e) => setError(e.message));
   }, []);
+
   const inbox = useInbox(access.includes('enquiries'));
-  function handleNavClick(item: (typeof PRIMARY_NAV)[number]) {
+
+  useEffect(() => {
+    if (!access.includes('notifications')) return;
+    const update = () => refreshNotices(access);
+    const timer = window.setInterval(update, 60000);
+    window.addEventListener('focus', update);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', update);
+    };
+  }, [access]);
+
+  const handleNavClick = (item: { id: string; label: string }) => {
     inbox.refresh();
     refreshNotices(access);
+    if (item.id !== activeTab) setVehicleDetailScope('');
     setActiveTab(item.id);
-    setSidebarOpen(false);
-  }
+  };
+
+  const activeNav = PRIMARY_NAV.find((t) => t.id === activeTab);
+
+  const sidebarGroups = NAV_GROUPS.map((group) => ({
+    title: group.title,
+    items: PRIMARY_NAV.filter((t) => group.ids.includes(t.id) && access.includes(t.id)).map((t) => ({
+      id: t.id,
+      label: t.label,
+    })),
+  }));
+
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row bg-surface-low text-on-surface font-body antialiased">
-      {/* Internal Admin Sidebar */}
-      <aside
-        id="admin-sidebar"
-        className={`${
-          sidebarOpen ? 'flex fixed inset-y-0 left-0 z-50 w-64' : 'hidden'
-        } lg:flex lg:w-64 lg:shrink-0 bg-primary text-on-primary flex-col justify-between min-h-screen p-5 overflow-y-auto print:hidden`}
-      >
-        <div className="flex flex-col gap-6">
-          <div className="flex items-center justify-between">
-            <div>
-              <span
-                className="font-headline text-headline-md tracking-tight"
-                data-design-text-token="headline-md"
-              >
-                MOVEON
-              </span>
-              <p className="text-label-sm text-primary-container" data-design-text-token="label-sm">
-                Admin Operations
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setSidebarOpen(false)}
-              className="lg:hidden text-on-primary"
-              aria-label="Close sidebar"
-            >
-              <span className="material-symbols-outlined" aria-hidden="true">
-                close
-              </span>
-            </button>
-          </div>
-
-          <nav className="flex flex-col gap-1" aria-label="Admin Navigation">
-            {PRIMARY_NAV.filter((t) => access.includes(t.id)).map((item) => {
-              const isActive = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleNavClick(item)}
-                  className={`admin-nav-btn flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-left text-label-lg ${
-                    isActive
-                      ? 'bg-primary-hover text-on-primary'
-                      : 'text-primary-container hover:bg-primary-hover'
-                  }`}
-                >
-                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-                    {item.icon}
-                  </span>
-                  <span data-design-text-token="label-lg">
-                    {item.label}{' '}
-                    {item.id === 'enquiries' && inbox.count > 0 && (
-                      <strong className="inline-block rounded-full whitespace-nowrap bg-primary-container text-primary px-2">
-                        {inbox.count} new
-                      </strong>
-                    )}
-                    {item.id === 'notifications' && unreadNotices > 0 && (
-                      <strong className="inline-block rounded-full whitespace-nowrap bg-primary-container text-primary px-2">
-                        {unreadNotices} unread
-                      </strong>
-                    )}
-                  </span>
-                </button>
-              );
-            })}
-          </nav>
+    <AdminShell
+      groups={sidebarGroups}
+      activeId={activeTab}
+      title={activeNav?.label || 'Operations'}
+      subtitle={SECTION_SUBTITLES[activeTab]}
+      adminName={name}
+      badges={{
+        enquiries: inbox.count,
+        notifications: unreadNotices,
+      }}
+      onSelectNav={handleNavClick}
+      onLogout={logout}
+    >
+      {error && (
+        <div
+          role="alert"
+          className="rounded-[12px] bg-[#FFF1F2] text-[#BE123C] border border-[#FECDD3] px-4 py-3 flex items-center gap-2.5 text-[13px] font-medium"
+        >
+          <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>{error}</span>
         </div>
+      )}
 
-        <div className="pt-4 border-t border-primary-hover">
-          <Link
-            to="/"
-            className="flex items-center gap-2 text-label-sm text-primary-container hover:underline"
-          >
-            <span className="material-symbols-outlined text-title-md" aria-hidden="true">
-              open_in_new
+      {locationScope !== undefined && !viewingVehicle && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <span className="flex items-center gap-1.5 text-sm font-semibold text-[#334155]">
+              <MapPin className="h-4 w-4 text-[#1D4ED8]" aria-hidden="true" />
+              Location
             </span>
-            <span data-design-text-token="label-sm">View Public Marketplace</span>
-          </Link>
+            <AdminSelect
+              className="w-52 max-w-full"
+              ariaLabel="Location"
+              options={locationOptions}
+              value={locationScope}
+              onChange={(city) => {
+                if (city === locationScope) return;
+                setAllLocations(!city);
+                if (city) selectCity(city, { stateName: configuredCities.get(city), showLoader: false });
+                setSavedFilters((previous) => Object.fromEntries(
+                  Object.entries(previous).map(([key, filters]) => [
+                    key,
+                    LOCATION_SECTIONS.has(key.split(':')[0])
+                      ? { ...filters, page: '0', ...(key === 'calendar:' ? { listing_id: '' } : {}) }
+                      : filters,
+                  ]),
+                ));
+              }}
+            />
+          </div>
+      )}
+      {activeTab === 'vehicles' && !viewingVehicle && (
+          <AdminSegmentedTabs
+            items={primaryVehicleTabs}
+            value={activeVehicleView}
+            onChange={(next) => {
+              if (next === activeVehicleView) setJumpTick((n) => n + 1);
+              setView(next);
+            }}
+            ariaLabel="Vehicle listing views"
+          />
+      )}
+
+      {activeTab && access.includes(activeTab) ? (
+        activeTab === 'vehicles' && activeVehicleView === 'requests' && access.includes('owners') ? (
+          <AdminRequests key={vehicleScope} location={adminLocation} access={access} onDetailChange={setVehicleDetail} />
+        ) : (
+          <Operations
+            key={activeTab + activeVehicleView + ':' + jumpTick + ':' + (locationScope ?? '')}
+            access={access}
+            initial={activeTab === 'vehicles' ? 'fleet' : activeTab}
+            view={activeTab === 'vehicles' ? (activeVehicleView === 'requests' ? 'fleet' : activeVehicleView) : ''}
+            locationScope={locationScope}
+            onVehicleDetailChange={setVehicleDetail}
+            initialFilters={
+              activeTab === 'vehicles'
+                ? { ...savedFilters['vehicles:' + activeVehicleView], page: '0' }
+                : activeTab === 'finance'
+                  ? { city: selectedCity, ...savedFilters['finance:'] }
+                : savedFilters[activeTab + ':']
+            }
+            onFiltersChange={(filters) => {
+              const k = activeTab + ':' + (activeTab === 'vehicles' ? activeVehicleView : '');
+              setSavedFilters((prev) => ({ ...prev, [k]: filters }));
+            }}
+            onJump={(targetSection, targetFilters) => {
+              if (hiddenAdminSections.has(targetSection)) return;
+              if (targetSection === 'drafts') {
+                setSavedFilters((prev) => ({
+                  ...prev,
+                  'vehicles:fleet': { ...prev['vehicles:fleet'], ...targetFilters, page: '0' },
+                }));
+                setView('fleet');
+                setActiveTab('vehicles');
+              } else if (targetSection === 'fleet') {
+                const st = targetFilters.status || '';
+                const v =
+                  st === 'submitted,under_review'
+                    ? 'submitted'
+                    : st === 'published'
+                      ? 'published'
+                      : st === 'inactive'
+                        ? 'inactive'
+                        : st === 'rejected'
+                          ? 'rejected'
+                          : 'fleet';
+                setSavedFilters((prev) => ({ ...prev, ['vehicles:' + v]: targetFilters }));
+                setView(v);
+                setActiveTab('vehicles');
+              } else {
+                setSavedFilters((prev) => ({ ...prev, [targetSection + ':']: targetFilters }));
+                setActiveTab(targetSection);
+              }
+              setJumpTick((n) => n + 1);
+            }}
+            onNoticeRead={() => refreshNotices(access)}
+            onEnquiryChanged={() => inbox.refresh()}
+          />
+        )
+      ) : (
+        <div className="bg-white border border-[#E2E8F0] rounded-[12px] p-8 text-center text-[#64748B] shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+          <p className="text-[13.5px]">No accessible sections.</p>
         </div>
-      </aside>
-
-      {/* Main Admin Workspace */}
-      <div className="flex-1 flex flex-col min-w-0">
-        <header className="print:hidden bg-surface border-b border-outline-variant px-4 sm:px-8 h-16 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setSidebarOpen((s) => !s)}
-              className="lg:hidden p-2 rounded-lg border border-outline-variant text-on-surface"
-              aria-label="Open admin menu"
-            >
-              <span className="material-symbols-outlined" aria-hidden="true">
-                menu
-              </span>
-            </button>
-            <h1
-              id="page-heading"
-              className="font-headline text-title-lg text-on-surface"
-              data-design-text-token="title-lg"
-            >
-              {PRIMARY_NAV.find((t) => t.id === activeTab)?.label}
-            </h1>
-          </div>
-          <div className="flex items-center gap-3">
-            <span
-              className="hidden sm:inline px-3 py-1 rounded-full bg-surface-low border border-outline-variant text-label-sm text-on-surface-variant"
-              data-design-text-token="label-sm"
-            >
-              {name}
-            </span>
-            <button className="text-sm font-bold" onClick={logout}>
-              Sign out
-            </button>
-          </div>
-        </header>
-
-        <main className="flex-1 min-w-0 p-4 sm:p-8 flex flex-col gap-8">
-          {error && <p role="alert">{error}</p>}
-          {activeTab === 'vehicles' && (
-            <div className="requests flex gap-2 flex-wrap">
-              {[
-                ...(access.includes('owners') ? [['requests', 'Listing requests']] : []),
-                ['fleet', 'All Vehicles'],
-                ['submitted', 'Pending Approvals'],
-                ['drafts', 'Drafts'],
-                ['more_info_required', 'Needs Correction'],
-                ['published', 'Published'],
-                ['rejected', 'Rejected'],
-                ['inactive', 'Inactive'],
-                ['featured', 'Featured Vehicles'],
-                ['archived', 'Archived'],
-              ].map(([v, label]) => (
-                <button className={v === vehicleView ? 'solid' : ''} key={v} onClick={() => setView(v)}>
-                  {label}
-                </button>
-              ))}
-            </div>
-          )}
-          {access.length ? (
-            activeTab === 'vehicles' && vehicleView === 'requests' && access.includes('owners') ? (
-              <AdminRequests />
-            ) : (
-              <Operations
-                key={activeTab + vehicleView + ':' + jumpTick}
-                access={access}
-                initial={
-                  activeTab === 'vehicles' ? (vehicleView === 'drafts' ? 'drafts' : 'fleet') : activeTab
-                }
-                view={activeTab === 'vehicles' ? (vehicleView === 'requests' ? 'fleet' : vehicleView) : ''}
-                initialFilters={
-                  savedFilters[activeTab + ':' + (activeTab === 'vehicles' ? vehicleView : '')]
-                }
-                onFiltersChange={(filters) => {
-                  const k = activeTab + ':' + (activeTab === 'vehicles' ? vehicleView : '');
-                  setSavedFilters((prev) => ({ ...prev, [k]: filters }));
-                }}
-                onJump={(targetSection, targetFilters) => {
-                  if (targetSection === 'fleet') {
-                    const st = targetFilters.status || '';
-                    const v =
-                      st === 'submitted,under_review'
-                        ? 'submitted'
-                        : st === 'more_info_required'
-                          ? 'more_info_required'
-                          : st === 'published'
-                            ? 'published'
-                            : st === 'archived'
-                              ? 'archived'
-                              : 'fleet';
-                    setSavedFilters((prev) => ({ ...prev, ['vehicles:' + v]: targetFilters }));
-                    setView(v);
-                    setActiveTab('vehicles');
-                  } else {
-                    setSavedFilters((prev) => ({ ...prev, [targetSection + ':']: targetFilters }));
-                    setActiveTab(targetSection);
-                  }
-                  setJumpTick((n) => n + 1);
-                }}
-                onNoticeRead={() => refreshNotices(access)}
-              />
-            )
-          ) : (
-            <p>No accessible sections.</p>
-          )}
-        </main>
-      </div>
-    </div>
+      )}
+    </AdminShell>
   );
 }

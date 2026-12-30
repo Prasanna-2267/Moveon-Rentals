@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom';
+import { aboutMoveonPhoto } from '../data/homepageImages';
 import { SectionCurve } from './SectionCurve';
 
 const actions = [
@@ -48,9 +49,12 @@ export function AboutMoveon() {
             </div>
           </div>
           <img
-            src="/images/homepage-hero/c311cf34-b9ad-45a9-89ce-7f07c7ff95eb.webp"
-            alt="Mannan food truck with an illuminated serving window at night"
+            src={aboutMoveonPhoto}
+            alt="Mannan mobile food cart with an illuminated serving window at night"
+            width={970}
+            height={550}
             loading="lazy"
+            decoding="async"
             className="aspect-[1.48] w-full rounded-2xl object-cover object-[82%_center]"
           />
         </div>

@@ -10,6 +10,8 @@ export function EnquiryForm({
   context = {},
   id,
   label,
+  onReceipt,
+  onNewEnquiry,
 }: {
   source: Source;
   children: ReactNode;
@@ -17,6 +19,8 @@ export function EnquiryForm({
   context?: Record<string, string>;
   id?: string;
   label: string;
+  onReceipt?: () => void;
+  onNewEnquiry?: () => void;
 }) {
   const [error, setError] = useState('');
   const [receipt, setReceipt] = useState('');
@@ -51,6 +55,7 @@ export function EnquiryForm({
       if (!/^MOV-ENQ-([A-F0-9]{32}|\d{6,})$/.test(reply.reference))
         throw Error('Unable to confirm receipt. Retry with the same details.');
       setReceipt(reply.reference);
+      onReceipt?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to confirm receipt. Please retry.');
     } finally {
@@ -61,15 +66,19 @@ export function EnquiryForm({
   if (localListing && receipt)
     return (
       <div role="status" className="bg-surface-low border border-outline-variant p-5 rounded-xl">
-        <h3 className="font-headline text-primary">Enquiry saved locally</h3>
+        <h3 className="font-headline text-primary">Enquiry received</h3>
         <p className="my-2 break-all font-mono text-sm">{receipt}</p>
-        <p>Your request is in the local admin inbox. No booking has been made.</p>
+        <p>
+          Moveon will contact you about your request.
+          {source === 'vehicle' && ' Your dates will be reserved once a booking is confirmed.'}
+        </p>
         <button
           type="button"
           className="text-primary font-bold mt-4"
           onClick={() => {
             setReceipt('');
             last.current = { payload: '', key: '' };
+            onNewEnquiry?.();
           }}
         >
           New enquiry
@@ -86,21 +95,20 @@ export function EnquiryForm({
         </label>
       )}
       {source !== 'contact' && (
-        <label>
+        <label className={source === 'vehicle' ? 'flex flex-col gap-1.5 text-label-sm font-medium' : undefined}>
           Email (optional)
-          <input className="block w-full rounded-xl border-outline-variant" type="email" name="email" />
+          <input className={source === 'vehicle' ? 'h-11 w-full rounded-lg border-outline-variant bg-white text-sm focus:border-primary focus:ring-primary' : 'block w-full rounded-xl border-outline-variant'} type="email" name="email" />
         </label>
       )}
-      <label className="col-span-full flex gap-2 items-center text-sm">
-        <input type="checkbox" required name="consent" value="yes" className="rounded text-primary" />I agree
-        to be contacted about this enquiry.
+      <label className="col-span-full flex items-start gap-2.5 text-sm">
+        <input type="checkbox" required name="consent" value="yes" className="mt-0.5 shrink-0 rounded text-primary focus:ring-primary" />
+        <span>{source === 'vehicle' ? 'I agree that Moveon can contact me about this rental request.' : 'I agree to be contacted about this enquiry.'}</span>
       </label>
       <div className="col-span-full flex flex-col gap-3">
         <p className="text-label-sm text-on-surface-variant">
-          {localListing
-            ? 'Local preview. Use sample contact details. '
+          {localListing ? (source === 'vehicle' ? '' : 'Local preview. Use sample contact details. ')
             : 'Online enquiries are currently unavailable. '}
-          We use your details to respond to this enquiry.{' '}
+          {source !== 'vehicle' && 'We use your details to respond to this enquiry. '}
           <Link to="/policies#privacy" target="_blank" className="underline">
             Privacy notice
           </Link>

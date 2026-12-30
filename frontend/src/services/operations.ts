@@ -1,4 +1,5 @@
 import { human, money } from './admin';
+import { parsePaise } from '../../../shared/listingValidation';
 export type Item = Record<string, unknown> & {
   id: string;
   revision?: number;
@@ -13,6 +14,8 @@ export type ResponseData = {
   count: number;
   choices: Record<string, { id: string; label: string }[]>;
   fileMB?: number;
+  financeTotal?: number;
+  notificationGroups?: Record<'bookings' | 'vehicles', { count: number; unread: number; rows: Item[] }>;
   metrics?: {
     label: string;
     value: string;
@@ -26,6 +29,8 @@ export type ResponseData = {
     target?: { section: string; filters: Filters };
   }[];
 };
+export const hiddenAdminSections = new Set(['content', 'staff', 'settings']);
+
 export const tabs = [
   ['dashboard', 'Dashboard', 'dashboard'],
   ['vehicles', 'Vehicle Listings', 'local_shipping'],
@@ -61,7 +66,8 @@ export const forms: Record<string, string> = {
   convert: 'listing_id period start end assigned terms tax',
   confirm: 'advance dueDate quotedOwner quotedPrice reason confirm',
   edit: 'start end terms advance dueDate reason confirm',
-  agreement: 'exempt file',
+  extend: 'end',
+  agreement: 'file',
   condition: 'file',
   handover: 'time notes file confirm',
   return: 'time notes refundDue file',
@@ -75,7 +81,7 @@ export const forms: Record<string, string> = {
   fleet: 'featured',
   drafts: 'name city category notes',
   options: 'name label group position visible status',
-  locations: 'state name areas description accepts status',
+  locations: '',
   settings:
     'phone whatsapp email address monthDays advancePercent dueDays refundDays reminderDays holdMinutes signed paid minPhotos maxPhotos fileMB linkDays dailyRule daily weeklyRule weekly monthlyRule monthly eventRule event recipients template',
   content: 'name text image effective',
@@ -118,7 +124,6 @@ export const labels: Filters = {
   tax: 'Agreed tax (₹)',
   amount: 'Amount (₹)',
   original: 'Original payment',
-  exempt: 'Mark agreement not required',
   super: 'Super Admin',
 };
 export const fieldLabel = (k: string) => labels[k] || human(k.replace(/([A-Z])/g, ' $1'));
@@ -166,8 +171,8 @@ export function choices(section: string, k: string) {
         : section === 'bookings'
           ? 'draft|awaiting_confirmation|confirmed|active|completed|cancelled'
           : section === 'fleet'
-            ? 'submitted|under_review|approved|more_info_required|published|inactive|rejected|archived'
-            : 'active|inactive';
+            ? 'saved_draft|submitted|under_review|approved|more_info_required|published|inactive|rejected|archived'
+            : section === 'drafts' ? 'draft|submitted|archived' : 'active|inactive';
   if (k === 'collector') return 'moveon|owner';
   if (k === 'kind')
     return section === 'calendar'
@@ -190,7 +195,14 @@ export function show(k: string, v: unknown): string {
   if (Array.isArray(v)) return v.map((x) => show(k, x)).join(' · ');
   if (typeof v === 'object')
     return Object.entries(v)
-      .map(([key, x]) => human(key) + ' ' + show(k === 'prices' ? 'amount' : key, x))
+      .filter(([key]) => k !== 'answers' || key !== 'registration_periods')
+      .map(([key, x]) => {
+        if (k === 'answers' && key === 'vehicle.deposit_paise') {
+          const paise = typeof x === 'string' ? parsePaise(x.trim()) : null;
+          return 'Deposit ' + (paise === null ? show(key, x) : money(paise));
+        }
+        return human(key) + ' ' + show(k === 'prices' ? 'amount' : key, x);
+      })
       .join(' · ');
   if (typeof v === 'string' && /^\d{4}-\d\d-\d\dT/.test(v))
     return new Date(v).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });

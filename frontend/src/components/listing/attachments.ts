@@ -72,7 +72,7 @@ export function useAttachments(initial: Attachment[] = [], maxBytes = uploads.ma
         patch(id, { error: error instanceof Error ? error.message : 'Upload failed' });
     }
   }
-  function add(kind: Kind, files: File[], replacing?: Attachment) {
+  function add(kind: Kind, files: File[], replacing?: Attachment, documentType = '') {
     const hasCover = items.some((i) => i.cover);
     const added = files.map((file, index): Attachment => ({
       file,
@@ -81,7 +81,7 @@ export function useAttachments(initial: Attachment[] = [], maxBytes = uploads.ma
       url: URL.createObjectURL(file),
       percent: 0,
       cover: kind === 'photos' && !hasCover && index === 0,
-      document_type: replacing?.document_type ?? '',
+      document_type: replacing?.document_type ?? documentType,
       expiry: '',
     }));
     setItems((list) =>

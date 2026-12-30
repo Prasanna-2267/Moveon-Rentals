@@ -4,7 +4,8 @@ import { isDeepStrictEqual as same } from 'node:util';
 import { lockedTerms } from '../shared/corrections.ts';
 import { hash, isUuid, session } from './uploads.mjs';
 import { ensure } from './errors.mjs';
-import { only, validate, insert, attach, vehicleColumns, ownerColumns } from './submissions.mjs';
+import { only, validate, insert, attach, vehicleColumns, ownerColumns, registrationVehicle } from './submissions.mjs';
+import { registrationVehicleFields } from '../shared/listingValidation.ts';
 
 export async function issueLink(q, id, admin, ratesOnly = false) {
   const token = randomBytes(32).toString('hex');
@@ -29,7 +30,7 @@ async function authorize(tx, id, token) {
   const {
     rows: [listing],
   } = await tx.query(
-    "SELECT status,reference,revision,owner_id,coalesce(respondent_id,owner_id) AS respondent FROM moveon.listings WHERE id=$1 AND status IN ('more_info_required','approved','published','inactive') FOR UPDATE",
+    "SELECT status,reference,revision,owner_id,submission_version,coalesce(respondent_id,owner_id) AS respondent FROM moveon.listings WHERE id=$1 AND status IN ('more_info_required','approved','published','inactive') FOR UPDATE",
     [id],
   );
   ensure(listing, 410, invalid);
@@ -115,13 +116,13 @@ export async function reconcile(tx, id, sessionId, prior, data, changes) {
   await tx.query('UPDATE moveon.upload_sessions SET listing_id=$1 WHERE id=$2', [id, sessionId]);
 }
 
-export function ownerCorrections({ db, storage, challenge, cities }) {
+export function ownerCorrections({ db, storage, challenge, cities, lookup }) {
   return async (id, action, body, bearer, res) => {
     const { token, data, revision } = body;
     only(body, ['token', 'data', 'revision', 'turnstile', 'photo']);
     if (action === 'submit') {
       await db.transaction((tx) => authorize(tx, id, token));
-      await challenge(body.turnstile);
+      await challenge(body.turnstile, 'submit_listing');
     }
     return db.transaction(async (tx) => {
       const current = await authorize(tx, id, token);
@@ -184,11 +185,31 @@ export function ownerCorrections({ db, storage, challenge, cities }) {
           "SELECT note FROM moveon.status_history WHERE listing_id=$1 AND new_status='more_info_required' ORDER BY id DESC LIMIT 1",
           [id],
         );
-        return { reference: current.reference, revision: current.revision, reason: reason.note, ...prior };
+        return { reference: current.reference, revision: current.revision, reason: reason.note, submissionVersion: current.submission_version, ...prior };
       }
       ensure(current.revision === revision, 409, 'This request changed. Reload your link before editing.');
       const active = await session(tx, bearer);
-      validate(data, cities, listingRules(await directory(tx), cities));
+      const dir = await directory(tx);
+      const simplified = current.submission_version === 2;
+      const rules = listingRules(dir);
+      rules.equipment.push(...prior.vehicle.equipment);
+      const supported = rules.supportedLocation;
+      rules.supportedLocation = (name, state) =>
+        (data.owner.pin === prior.owner.pin && name === prior.owner.city && (!state || state === prior.owner.state)) ||
+        (name === prior.vehicle.city && !state) || supported(name, state);
+      validate(data, cities, { ...rules, simplified });
+      if (simplified) {
+        only(data.vehicle, registrationVehicleFields);
+        if (prior.owner.pin !== data.owner.pin || prior.owner.state !== data.owner.state) {
+          const location = await lookup(data.owner.pin);
+          ensure(data.owner.state === location.state, 422, 'The state must match the PIN code.');
+        }
+        const retained = Object.fromEntries(Object.entries(prior.vehicle).filter(([key]) => !registrationVehicleFields.includes(key)));
+        data.vehicle = registrationVehicle(data, retained);
+        for (const [vehicleKey, ownerKey] of [['city', 'city'], ['pin', 'pin'], ['pickup_address', 'address']]) {
+          if (prior.vehicle[vehicleKey] !== prior.owner[ownerKey]) data.vehicle[vehicleKey] = prior.vehicle[vehicleKey];
+        }
+      }
       ensure(
         lockedTerms.every((k) => (prior.vehicle[k] ?? null) === (data.vehicle[k] ?? null)),
         422,

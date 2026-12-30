@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   loginWithEmail,
+  normalizeRegistrationPhone,
   registerAccount,
   resetPassword,
   sendEmailOtp,
   verifyEmailOtp,
+  verifyRegistrationPhoneOtp,
 } from '../services/authService';
+import { checkoutVehiclePath, saveDemoProfile, type CheckoutDates, type DemoProfile } from '../services/demoCheckout';
 
 type AuthMode = 'login' | 'register' | 'forgot';
 type ServiceTab = 'rentals' | 'builds' | 'how-it-works';
@@ -88,6 +91,9 @@ const PARTNER_HEADING = 'Partner with Moveon Motors!';
 let hasPlayedPartnerTypewriter = false;
 
 export function LoginPage({ defaultMode = 'login' }: LoginPageProps) {
+  const navigate = useNavigate();
+  const { state } = useLocation();
+  const checkoutDates = state?.checkoutDates as CheckoutDates | undefined;
   const [searchParams] = useSearchParams();
   const modeParam = searchParams.get('mode');
   const mode: AuthMode =
@@ -216,47 +222,51 @@ export function LoginPage({ defaultMode = 'login' }: LoginPageProps) {
     setIsLoading(true);
     try {
       const res = await loginWithEmail(email, loginPassword);
-      setStatusNotice(res.message);
+      if (res.ok) finishSignIn(res.profile);
+      else setErrorMsg(res.message);
+    } catch {
+      setErrorMsg('Unable to sign in. Please try again.');
     } finally {
       setIsLoading(false);
     }
   }
 
-  async function handleSendRegisterOtp() {
-    clearFeedback();
-
-    const email = regEmail.trim();
-    if (!email || !EMAIL_REGEX.test(email)) {
-      setErrorMsg('Enter a valid email address before requesting an OTP.');
-      return;
-    }
-
-    setIsLoading(true);
-    try {
-      const res = await sendEmailOtp(email, 'register');
-      setRegOtpSent(true);
-      setRegOtpVerified(false);
-      setStatusNotice(res.message);
-    } finally {
-      setIsLoading(false);
+  function finishSignIn(profile: DemoProfile) {
+    saveDemoProfile(profile);
+    if (checkoutDates) {
+      navigate(checkoutVehiclePath(checkoutDates), { replace: true, state: { reviewDates: checkoutDates } });
+    } else {
+      navigate('/my-rentals', { replace: true });
     }
   }
 
-  async function handleVerifyRegisterOtp() {
+  function handleSendRegisterOtp() {
     clearFeedback();
-
-    if (!regOtp.trim() || regOtp.trim().length < 4) {
-      setErrorMsg('Please enter the verification OTP sent to your email.');
+    if (!normalizeRegistrationPhone(regPhone)) {
+      setErrorMsg('Enter a valid 10-digit phone number before requesting an OTP.');
       return;
     }
-
-    setIsLoading(true);
-    try {
-      const res = await verifyEmailOtp(regEmail.trim(), regOtp.trim());
-      setStatusNotice(res.message);
-    } finally {
-      setIsLoading(false);
+    if (!import.meta.env.DEV) {
+      setErrorMsg('Phone verification is currently unavailable.');
+      return;
     }
+    setRegOtpSent(true);
+    setRegOtp('');
+    setRegOtpVerified(false);
+    setStatusNotice('Enter the test code 000000.');
+  }
+
+  function handleVerifyRegisterOtp() {
+    clearFeedback();
+    if (!regOtpSent) {
+      setErrorMsg('Request a phone verification code first.');
+      return;
+    }
+    if (!verifyRegistrationPhoneOtp(regOtp.trim())) {
+      setErrorMsg('Enter the correct six-digit verification code.');
+      return;
+    }
+    setRegOtpVerified(true);
   }
 
   async function handleRegisterSubmit(e: FormEvent<HTMLFormElement>) {
@@ -271,16 +281,11 @@ export function LoginPage({ defaultMode = 'login' }: LoginPageProps) {
       setErrorMsg('Please enter a valid email address.');
       return;
     }
-    if (!regOtp.trim()) {
-      setErrorMsg('Email OTP verification is mandatory before creating an account.');
-      return;
-    }
     if (!regOtpVerified) {
-      setErrorMsg('Please verify your email OTP before creating your account.');
+      setErrorMsg('Verify your phone number before creating your account.');
       return;
     }
-    const digits = regPhone.replace(/\D/g, '');
-    if (digits.length < 10) {
+    if (!normalizeRegistrationPhone(regPhone)) {
       setErrorMsg('Please enter a valid 10-digit phone number.');
       return;
     }
@@ -302,7 +307,10 @@ export function LoginPage({ defaultMode = 'login' }: LoginPageProps) {
         otp: regOtp.trim(),
         password: regPassword,
       });
-      setStatusNotice(res.message);
+      if (res.ok) finishSignIn(res.profile);
+      else setErrorMsg(res.message);
+    } catch {
+      setErrorMsg('Unable to create your account. Please try again.');
     } finally {
       setIsLoading(false);
     }
@@ -598,19 +606,35 @@ export function LoginPage({ defaultMode = 'login' }: LoginPageProps) {
                       />
                     </label>
 
-                    <div className="flex flex-col gap-1">
+                    <label className="flex flex-col gap-1">
                       <span className="text-label-sm text-on-surface">Email Address *</span>
+                      <input
+                        type="email"
+                        value={regEmail}
+                        onChange={(e) => setRegEmail(e.target.value)}
+                        placeholder="you@domain.com"
+                        autoComplete="email"
+                        required
+                        className="w-full h-10 px-3.5 rounded-lg bg-surface-low border border-outline-variant text-body-md text-on-surface placeholder:text-outline focus:border-primary focus:ring-2 focus:ring-primary/20 focus:outline-none"
+                      />
+                    </label>
+
+                    <div className="flex flex-col gap-1">
+                      <label htmlFor="register-phone" className="text-label-sm text-on-surface">Phone Number *</label>
                       <div className="flex gap-2">
                         <input
-                          type="email"
-                          value={regEmail}
+                          id="register-phone"
+                          type="tel"
+                          value={regPhone}
                           onChange={(e) => {
-                            setRegEmail(e.target.value);
+                            setRegPhone(e.target.value);
                             setRegOtpSent(false);
                             setRegOtpVerified(false);
+                            setRegOtp('');
+                            clearFeedback();
                           }}
-                          placeholder="you@domain.com"
-                          autoComplete="email"
+                          placeholder="Mobile number"
+                          autoComplete="tel"
                           required
                           className="flex-1 min-w-0 h-10 px-3.5 rounded-lg bg-surface-low border border-outline-variant text-body-md text-on-surface placeholder:text-outline focus:border-primary focus:ring-2 focus:ring-primary/20 focus:outline-none"
                         />
@@ -627,44 +651,37 @@ export function LoginPage({ defaultMode = 'login' }: LoginPageProps) {
 
                     <div className="flex flex-col gap-1">
                       <div className="flex items-center justify-between">
-                        <span className="text-label-sm text-on-surface">Email OTP Verification *</span>
+                        <label htmlFor="register-phone-otp" className="text-label-sm text-on-surface">Phone OTP Verification *</label>
                         <span className="text-[11px] font-mono text-on-surface-variant">
                           {regOtpVerified ? 'Verified' : 'Required'}
                         </span>
                       </div>
                       <div className="flex gap-2">
                         <input
+                          id="register-phone-otp"
                           type="text"
                           inputMode="numeric"
+                          autoComplete="one-time-code"
                           maxLength={6}
                           value={regOtp}
-                          onChange={(e) => setRegOtp(e.target.value)}
+                          disabled={!regOtpSent}
+                          onChange={(e) => {
+                            setRegOtp(e.target.value.replace(/\D/g, ''));
+                            setRegOtpVerified(false);
+                          }}
                           placeholder="6-digit OTP"
                           className="flex-1 min-w-0 h-10 px-3.5 rounded-lg bg-surface-low border border-outline-variant font-mono text-body-md text-on-surface placeholder:text-outline focus:border-primary focus:ring-2 focus:ring-primary/20 focus:outline-none"
                         />
                         <button
                           type="button"
                           onClick={handleVerifyRegisterOtp}
-                          disabled={isLoading}
+                          disabled={isLoading || !regOtpSent}
                           className="h-10 px-3.5 rounded-lg border border-primary text-primary text-label-sm font-semibold hover:bg-primary hover:text-on-primary transition-colors shrink-0 disabled:opacity-60"
                         >
                           Verify OTP
                         </button>
                       </div>
                     </div>
-
-                    <label className="flex flex-col gap-1">
-                      <span className="text-label-sm text-on-surface">Phone Number *</span>
-                      <input
-                        type="tel"
-                        value={regPhone}
-                        onChange={(e) => setRegPhone(e.target.value)}
-                        placeholder="Mobile number"
-                        autoComplete="tel"
-                        required
-                        className="w-full h-10 px-3.5 rounded-lg bg-surface-low border border-outline-variant text-body-md text-on-surface placeholder:text-outline focus:border-primary focus:ring-2 focus:ring-primary/20 focus:outline-none"
-                      />
-                    </label>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <label className="flex flex-col gap-1">
@@ -869,19 +886,22 @@ export function LoginPage({ defaultMode = 'login' }: LoginPageProps) {
                   {mode === 'login' ? (
                     <p className="text-label-sm text-on-surface-variant">
                       New to Moveon?{' '}
-                      <Link to="/register" onClick={clearFeedback} className="text-primary font-semibold hover:underline">
+                      <Link to="/register" state={state} onClick={clearFeedback} className="text-primary font-semibold hover:underline">
                         Create an account
                       </Link>
                     </p>
                   ) : (
                     <p className="text-label-sm text-on-surface-variant">
                       Already have an account?{' '}
-                      <Link to="/login" onClick={clearFeedback} className="text-primary font-semibold hover:underline">
+                      <Link to="/login" state={state} onClick={clearFeedback} className="text-primary font-semibold hover:underline">
                         Back to Sign In
                       </Link>
                     </p>
                   )}
 
+                  {mode === 'login' && <p className="text-label-sm text-on-surface-variant">
+                    Own a vehicle?{' '}<Link to="/partner" className="font-semibold text-primary hover:underline">Open the partner portal</Link>
+                  </p>}
                   <p className="text-[12px] text-on-surface-variant leading-relaxed">
                     By logging in, you agree to Moveon&apos;s{' '}
                     <a href="/policies#terms" className="underline text-on-surface hover:text-primary">

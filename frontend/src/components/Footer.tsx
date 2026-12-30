@@ -27,6 +27,7 @@ const FOOTER_COLUMNS: readonly FooterColumn[] = [
   {
     title: 'RENTALS',
     items: [
+      { label: 'My Rentals', to: '/my-rentals' },
       { label: 'Food Truck Rentals', to: '/browse?type=Food%20Truck' },
       { label: 'Food Cart Rentals', to: '/browse?type=Food%20Cart' },
       { label: 'Food Trailer Rentals', to: '/browse?type=Food%20Trailer' },

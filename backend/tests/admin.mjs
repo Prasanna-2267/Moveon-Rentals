@@ -68,6 +68,17 @@ export async function testAdmin(t, app, password, expire) {
     await request(link, undefined, 403);
     assert.equal((await request(path)).history.filter((e) => e.action === 'Viewed document').length, 1);
   });
+
+  await t.test('Save and reopen a private publication draft on the owner submission', async () => {
+    await update('save_publication_draft', { photos: [doc.id] }, 422);
+    await update('save_publication_draft', { photos });
+    assert.equal(d.listing.status, 'submitted');
+    const reopened = await request(path, undefined, 200, b);
+    assert.deepEqual(reopened.publicationDraft.photos, photos);
+    const drafts = await request('ops/fleet?status=saved_draft');
+    assert.ok(drafts.rows.some((row) => row.id === listing.id && row.saved_draft));
+    assert.deepEqual(await request('/api/vehicles'), []);
+  });
   await t.test(
     'Concurrent admin edit conflicts, decisions require reasons and unpriced publish fails',
     async () => {
@@ -121,7 +132,9 @@ export async function testAdmin(t, app, password, expire) {
         { period: 'event', quote: true },
       ],
     });
-    await update('published', { photos });
+    await update('published');
+    assert.equal(d.publicationDraft, null);
+    assert.ok(!(await request('ops/fleet?status=saved_draft')).rows.some((row) => row.id === listing.id));
     const [v] = await request('/api/vehicles');
     assert.equal(v.photos.length, 2);
     assert.equal(v.prices.find((p) => p.period === 'daily').customerPaise, 135802);

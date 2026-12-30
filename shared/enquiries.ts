@@ -6,6 +6,13 @@ export const enquiryStates = [
   'following_up',
   'quoted',
 ] as const;
+
+export function canProceedToBook(source: unknown, status: unknown) {
+  if (status === 'converted' || status === 'cancelled' || status === 'closed') return false;
+  return source !== 'vehicle' || status === 'contacted' ||
+    status === 'awaiting_owner_response' || status === 'availability_confirmed';
+}
+
 export const choices = {
   topic: [
     'Vehicle Rental Enquiry',
@@ -42,7 +49,7 @@ function date(value: string) {
     new Date(value).toISOString().slice(0, 10) === value
   );
 }
-export function enquiry(input: unknown): { error: string } | { data: Answers } {
+export function enquiry(input: unknown, { allowPast = false } = {}): { error: string } | { data: Answers } {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return { error: 'Invalid enquiry.' };
   const raw = input as Answers;
   if (typeof raw.source !== 'string' || !Object.hasOwn(fields, raw.source))
@@ -71,7 +78,7 @@ export function enquiry(input: unknown): { error: string } | { data: Answers } {
     return { error: 'Enter a valid email address.' };
   if (data.source === 'contact' && !data.message) return { error: 'Enter a message.' };
   if (data.source !== 'vehicle' && !data.city) return { error: 'Enter a city.' };
-  if (data.source !== 'contact' && (!date(data.start) || data.start < today()))
+  if (data.source !== 'contact' && (!date(data.start) || (!allowPast && data.start < today())))
     return { error: 'Choose today or a later date.' };
   if (data.source !== 'contact' && (!date(data.end) || data.end < data.start))
     return { error: 'End date must be on or after the start date.' };

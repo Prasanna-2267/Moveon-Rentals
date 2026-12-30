@@ -224,7 +224,12 @@ test('Booking finance API safeguards', async (t) => {
   });
   await t.test('Exact repeat cannot bypass the warning with confirmation and a new key', async () => {
     const row = await booking('confirmed');
-    await post(row, { transaction: 'Transfer' });
+    const key = crypto.randomUUID();
+    const first = await post(row, { key, transaction: 'Transfer' });
+    assert.match(first.reference, /^MOV-PAY-/);
+    const retry = await post(row, { key, transaction: 'Transfer' });
+    assert.equal(retry.id, first.id);
+    assert.equal(retry.reference, first.reference);
     await assert.rejects(post(row, { transaction: ' transfer ', confirm: true }), { status: 409 });
     assert.equal((await current(row)).held, 100000);
   });

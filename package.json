@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite frontend",
-    "dev:local": "node backend/dev.mjs",
+    "dev:local": "node --env-file-if-exists=backend/.env.local backend/dev.mjs",
+    "dev:cloud": "node --env-file=backend/.env.local backend/dev.mjs --cloud",
     "build": "npm run build --workspace frontend",
     "lint": "oxlint",
     "preview": "vite preview frontend",

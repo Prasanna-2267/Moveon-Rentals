@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
-import { applyMigrations, connectDatabase } from '../database.mjs';
+import { applyMigrations, connectDatabase, connectSupabase } from '../database.mjs';
 import { validateSubmission, parsePaise } from '../../shared/listingValidation.ts';
 import { submission } from './fixture.mjs';
 import { matchesStoredFile } from '../fileValidation.ts';
@@ -12,19 +12,19 @@ const rules = {
 };
 
 const routes = {
-  submitted: ['under_review'],
-  under_review: ['more_info_required','approved','rejected'],
-  more_info_required: ['submitted','rejected'],
-  approved: ['published','rejected','archived'],
-  published: ['inactive','archived'],
-  inactive: ['published','archived'],
+  submitted: ['under_review','archived'],
+  under_review: ['more_info_required','approved','rejected','archived'],
+  more_info_required: ['submitted','under_review','rejected','archived'],
+  approved: ['under_review','published','rejected','archived'],
+  published: ['inactive','rejected','archived'],
+  inactive: ['published','rejected','archived'],
   rejected: ['under_review','archived'],
   archived: [],
 };
 
-export async function verify(url) {
-  await test(url ? 'Neon dev branch' : 'PGlite', async t => {
-    const db = await connectDatabase(url);
+export async function verify(url, { supabase = false } = {}) {
+  await test(supabase ? 'Supabase development database' : url ? 'Neon dev branch' : 'PGlite', async t => {
+    const db = supabase ? await connectSupabase(url) : await connectDatabase(url);
     const query = async (sql, params = []) => (await db.query(sql, params)).rows;
     const one = async (...args) => (await query(...args))[0];
     const run = (sql, ...args) => db.query(sql, args);
@@ -49,6 +49,10 @@ export async function verify(url) {
     }
     try {
       await db.exec('BEGIN');
+      if (supabase) {
+        const existing = await one("SELECT to_regnamespace('moveon') IS NOT NULL AS initialized");
+        assert.equal(existing.initialized, false, 'Use an empty development database for rollback verification.');
+      }
       const files = await applyMigrations(db);
       t.diagnostic('Applied '+files.join(', '));
       const fixture = submission();
@@ -227,6 +231,27 @@ export async function verify(url) {
   await test('Valid submission and optional documents',()=>{
     assert.deepEqual(validateSubmission(submission(),rules),{});
   });
+  await test('Simplified registration enforces the year, selected prices, start date and photo cap', () => {
+    const { owner, photos, consents } = submission();
+    const vehicle = {
+      title: 'Food truck', category: 'truck', condition: 'good', summary: 'Kitchen',
+      description: 'Mobile kitchen', length: 12, width: 6, height: 7, dimension_unit: 'ft',
+      manufacture_year: 2020, equipment: [], exclusions: false,
+      preferred_periods: ['daily', 'weekly'], available_from: '2027-02-01',
+    };
+    const data = {
+      owner, vehicle, consents, photos, rates: { daily: 100000, weekly: 600000 },
+      documents: [{ name: 'test.pdf', size: 1024, type: 'application/pdf', document_type: 'masked_aadhaar' }],
+    };
+    const registration = { ...rules, simplified: true, earliestAvailability: '2027-01-01' };
+    assert.deepEqual(validateSubmission(data, registration), {});
+    const invalid = validateSubmission({
+      ...data, vehicle: { ...vehicle, manufacture_year: null, condition: 'needs_repair', available_from: '2026-12-31' },
+      rates: { daily: 100000 }, photos: [...photos, ...photos.map((photo) => ({ ...photo, cover: false }))],
+    }, registration);
+    for (const key of ['vehicle.manufacture_year', 'vehicle.condition', 'vehicle.available_from', 'rates.weekly', 'photos'])
+      assert.ok(invalid[key], key);
+  });
   await test('Stored file signature and size checks reject a renamed executable',()=>{
     const photo = {type:'image/jpeg',size:5000};
     const jpeg = Uint8Array.of(0xff,0xd8,0xff);
@@ -244,6 +269,20 @@ export async function verify(url) {
     for(const field of ['owner.business_name','owner.email','owner.pin','owner.mobile','vehicle.generator_kva',
       'vehicle.serving_windows','vehicle.fresh_litres','vehicle.manufacture_year','vehicle.available_from',
       'vehicle.delivery_radius_km','vehicle.operational_explanation','rates','consents.contact']) assert.ok(result[field],field);
+  });
+  await test('Measurements accept positive decimals and reject invalid numbers', () => {
+    const data = submission();
+    const fields = ['length', 'width', 'height', 'weight_kg'];
+    assert.equal(validateSubmission(data, rules)['vehicle.weight_kg'], undefined);
+    for (const key of fields) {
+      const path = 'vehicle.' + key;
+      for (const invalid of [-1, 0, Infinity, '2.5']) {
+        data.vehicle[key] = invalid;
+        assert.equal(validateSubmission(data, rules)[path], 'Use a measurement greater than zero.');
+      }
+      data.vehicle[key] = 2.5;
+      assert.equal(validateSubmission(data, rules)[path], undefined);
+    }
   });
   await test('File metadata limits, extension checks and cover selection',()=>{
     for(const n of [2,3,15,16]){

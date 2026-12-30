@@ -1,8 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { Vehicle } from '../data/marketplaceData';
 import { human, money } from './admin';
+import { equipmentInfo } from './equipment';
+import { useLocationContext } from '../context/locationContextStore';
+import type { RentalPeriod } from '../../../shared/rentalPricing';
 
-interface Published {
+export interface Published {
   unavailable: boolean;
   next_available_date?: string | null;
   featured: number | null;
@@ -17,6 +20,15 @@ interface Published {
   height: number;
   dimension_unit: string;
   condition: string;
+  manufacture_year?: number | null;
+  weight_kg?: string | number | null;
+  serving_windows?: number | null;
+  seating?: boolean | null;
+  min_duration?: number | null;
+  min_unit?: 'days' | 'weeks' | 'months' | null;
+  max_duration?: number | null;
+  max_unit?: 'days' | 'weeks' | 'months' | null;
+  month_days?: number;
   equipment: string[];
   photos: string[];
   power_sources: string[];
@@ -28,17 +40,23 @@ interface Published {
   available_from: string | null;
   deposit_paise: number;
   prices: {
-    period: 'daily' | 'weekly' | 'monthly' | 'event';
+    period: RentalPeriod;
     quoteRequired: boolean;
     customerPaise: number | null;
   }[];
 }
 export interface Rental extends Vehicle {
+  equipmentKeys: string[];
   featured: number | null;
   availableFromDate: string;
   nextAvailableDate: string | null;
   headline: string;
   priceLabels: Record<string, string>;
+  rentalRates: { period: RentalPeriod; paise: number | null }[];
+  monthDays: number;
+  minRentalDays: number;
+  maxRentalDays: number | null;
+  listingFacts: { label: string; value: string }[];
 }
 function formatShortDate(iso: string) {
   return new Date(iso + 'T00:00:00+05:30').toLocaleDateString('en-IN', {
@@ -48,8 +66,8 @@ function formatShortDate(iso: string) {
     timeZone: 'Asia/Kolkata',
   });
 }
-function adapt(v: Published, index: number): Rental {
-  const gallery = v.photos.map((key) => ({ src: '/api/vehicles/photos/' + key, alt: v.title }));
+export function adaptRental(v: Published, index: number, photoUrl = (key: string) => '/api/vehicles/photos/' + key): Rental {
+  const gallery = v.photos.map((key) => ({ src: photoUrl(key), alt: v.title }));
   const prices: Record<string, number> = {},
     priceLabels: Record<string, string> = {};
   const units = { daily: 'day', weekly: 'week', monthly: 'month', event: 'event' };
@@ -61,8 +79,26 @@ function adapt(v: Published, index: number): Rental {
   const first = v.prices.find((p) => p.customerPaise != null);
   const headline = first ? priceLabels[first.period] + '/' + units[first.period] : 'Price on request';
   const durations = v.prices.map((p) => human(p.period)) as Vehicle['durations'];
+  const monthDays = Number(v.month_days) || 30;
+  const durationUnits = { days: 1, weeks: 7, months: monthDays };
+  const minRentalDays = v.min_duration && v.min_unit ? v.min_duration * durationUnits[v.min_unit] : 1;
+  const maxRentalDays = v.max_duration && v.max_unit ? v.max_duration * durationUnits[v.max_unit] : null;
+  const dimensions = [v.length, v.width, v.height].join(' × ') + ' ' + v.dimension_unit;
+  const suitableBusiness = [v.event_use && 'Events', v.business_use && 'Business'].filter(Boolean).join(', ');
+  const listingFacts = [
+    { label: 'Dimensions (L × W × H)', value: dimensions },
+    { label: 'Condition', value: human(v.condition) },
+    { label: 'Suitable for', value: suitableBusiness },
+    { label: 'Manufacturing year', value: v.manufacture_year ? String(v.manufacture_year) : '' },
+    { label: 'Weight', value: v.weight_kg ? `${Number(v.weight_kg).toLocaleString('en-IN')} kg` : '' },
+    { label: 'Serving windows', value: v.serving_windows ? String(v.serving_windows) : '' },
+    { label: 'Customer seating', value: v.seating ? 'Available' : '' },
+    { label: 'Electrical setup', value: v.electrical ? 'Available' : '' },
+    { label: 'Water supply', value: v.water ? 'Available' : '' },
+  ].filter(({ value }) => value);
   return {
     id: v.id,
+    equipmentKeys: v.equipment,
     featured: v.featured,
     title: v.title,
     city: v.city,
@@ -71,6 +107,14 @@ function adapt(v: Published, index: number): Rental {
       v.category,
     headline,
     priceLabels,
+    rentalRates: v.prices.map(({ period, customerPaise, quoteRequired }) => ({
+      period,
+      paise: !quoteRequired && Number(customerPaise) > 0 ? Number(customerPaise) : null,
+    })),
+    monthDays,
+    minRentalDays,
+    maxRentalDays,
+    listingFacts,
     locationDetail: v.city,
     overview: v.description,
     highlights: v.summary,
@@ -78,7 +122,7 @@ function adapt(v: Published, index: number): Rental {
     daily: prices.daily ?? NaN,
     weekly: prices.weekly ?? NaN,
     monthly: prices.monthly ?? NaN,
-    deposit: Number(v.deposit_paise) / 100,
+    deposit: 0,
     image: gallery[0]?.src,
     gallery,
     status: 'Verified',
@@ -90,21 +134,23 @@ function adapt(v: Published, index: number): Rental {
     durations,
     preferredDurations: durations,
     addedOrder: -index,
-    dimensions: [v.length, v.width, v.height].join(' × ') + ' ' + v.dimension_unit,
-    suitableBusiness:
-      [v.event_use && 'Events', v.business_use && 'Business'].filter(Boolean).join(', ') || 'Ask Moveon',
+    dimensions,
+    suitableBusiness: suitableBusiness || 'Ask Moveon',
     availableFrom: v.unavailable
       ? v.next_available_date
         ? 'Unavailable today · Next available ' + formatShortDate(v.next_available_date)
         : 'Unavailable today · Next dates on request'
-      : v.available_from?.slice(0, 10) || human(v.availability),
+      : v.available_from?.slice(0, 10) ? 'From ' + formatShortDate(v.available_from.slice(0, 10))
+        : v.availability === 'now' ? 'Available now' : human(v.availability),
     availableFromDate: v.available_from?.slice(0, 10) || '',
     nextAvailableDate: v.next_available_date ?? null,
-    specs: v.equipment.map((k) => ({ title: human(k), icon: 'check_circle', description: 'Included' })),
+    specs: v.equipment.map((key) => ({ title: equipmentInfo(key).label, icon: 'restaurant', description: 'Included' })),
   };
 }
 
 export function useCatalogue() {
+  const { serviceCities } = useLocationContext();
+  const cityKey = JSON.stringify(serviceCities.map((city) => city.name.toLowerCase()).sort());
   const [items, setItems] = useState<Rental[]>([]);
   const [message, setMessage] = useState('Loading rentals…');
   useEffect(() => {
@@ -122,7 +168,7 @@ export function useCatalogue() {
         if (!res.ok) throw Error();
         const list: Published[] = await res.json();
         if (signal.aborted) return;
-        setItems(list.map(adapt));
+        setItems(list.map((vehicle, index) => adaptRental(vehicle, index)));
         setMessage(list.length ? '' : 'No verified rentals are available yet.');
       } catch {
         if (!signal.aborted) {
@@ -137,6 +183,8 @@ export function useCatalogue() {
       controller.abort();
       window.removeEventListener('focus', load);
     };
-  }, []);
-  return { items, message };
+  }, [cityKey]);
+  const visibleItems = useMemo(() => items.filter((item) =>
+    serviceCities.some((city) => city.name.toLowerCase() === item.city.toLowerCase())), [items, serviceCities]);
+  return { items: visibleItems, message };
 }

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,12 +8,13 @@ import sharp from 'sharp';
 import { PDFDocument } from 'pdf-lib';
 import { submission } from './fixture.mjs';
 import { startLocal } from '../local.mjs';
-import { testTurnstile } from '../turnstile.mjs';
+import { testTurnstile, turnstileVerifier } from '../turnstile.mjs';
 import { connectDatabase } from '../database.mjs';
 import { localStorageAdapter } from '../storage.mjs';
 import { inspectFile } from '../verify-file.mjs';
 import {localAdminAuth} from '../admin-auth.mjs';
 import {testAdmin} from './admin.mjs';
+import { createRateLimiter } from '../rate-limits.mjs';
 
 test('Phone JPEG orientation 6 rotates pixels clockwise before stripping EXIF', async () => {
   const phone = await sharp({ create: { width: 160, height: 80, channels: 3, background: 'blue' } })
@@ -52,6 +54,10 @@ test('Siteverify adapter fails closed on missing, rejected and unavailable chall
     })('XXXX.DUMMY.TOKEN.XXXX'),
     { status: 503 },
   );
+  const verify = turnstileVerifier({ secret: 'fixture', hostname: 'moveon.example',
+    request: async () => Response.json({ success: true, hostname: 'moveon.example', action: 'upload_session' }) });
+  await verify('fixture-token', 'upload_session');
+  await assert.rejects(verify('fixture-token', 'customer_enquiry'), { status: 403 });
 });
 
 test('Local listing HTTP flow', async (t) => {
@@ -88,6 +94,7 @@ test('Local listing HTTP flow', async (t) => {
     });
     const result = await res.json();
     assert.equal(res.status, status, path + ' ' + JSON.stringify(result));
+    if (status === 429) assert.ok(Number(res.headers.get('retry-after')) >= 1, 'Expected a retry time');
     return result;
   };
   const begin = async (challenge = fresh()) =>
@@ -262,16 +269,40 @@ test('Local listing HTTP flow', async (t) => {
       assert.deepEqual(await readdir(join(root, '.storage', 'published')), []);
     },
   );
-  await t.test('Session creation throttles after ten requests per minute', async () => {
-    for (let i = 0; i < 10; i++) await begin();
+  await t.test('Upload sessions and enquiries have independent ten-minute quotas', async () => {
+    const key = createHash('sha256').update('upload-sessions:127.0.0.1').digest('hex');
+    const [bucket] = await sql('SELECT used FROM moveon.rate_limits WHERE bucket=$1', [key]);
+    assert.ok(bucket.used > 0, 'Expected prior sessions to count after restart');
+    for (let i = bucket.used; i < 10; i++) await begin();
     await post('upload-sessions', { turnstile: fresh() }, 429);
+    const data = { source: 'contact', name: 'Test Customer', phone: '+919876500300', city: 'Chennai',
+      consent: 'yes', topic: 'Vehicle Rental Enquiry' };
+    const firstKey = fresh();
+    for (let i = 0; i < 10; i++) {
+      await post('enquiries', { data: { ...data, message: 'Test enquiry ' + i }, turnstile: fresh() },
+        200, '', i === 0 ? firstKey : fresh());
+    }
+    await post('enquiries', { data: { ...data, message: 'Another enquiry' }, turnstile: fresh() }, 429, '', fresh());
+    await post('enquiries', { data: { ...data, message: 'Test enquiry 0' }, turnstile: fresh() }, 200, '', firstKey);
+    await sql("UPDATE moveon.rate_limits SET expires_at=clock_timestamp()-interval '1 second' WHERE bucket=$1", [key]);
+    await begin();
   });
-  await t.test('Presign and final submission enforce independent request limits', async () => {
+  await t.test('Presign and final submission have independent burst limits', async () => {
     // One legitimate submission replay was made after restarting.
-    for (let i = 0; i < 11; i++) await post('listings', {}, 401, '');
+    for (let i = 0; i < 29; i++) await post('listings', {}, 401, '');
     await post('listings', {}, 429, '');
-    for (let i = 0; i < 60; i++) await post('uploads/presign', file, 401, '');
+    for (let i = 0; i < 120; i++) await post('uploads/presign', file, 401, '');
     await post('uploads/presign', file, 429, '');
+  });
+  await t.test('Separate limiter instances share an atomic quota', async () => {
+    const instances = [createRateLimiter(app.db), createRateLimiter(app.db)];
+    const scope = fresh();
+    const requests = await Promise.allSettled(Array.from({ length: 12 }, (_, index) =>
+      instances[index % instances.length].shared('concurrent-fixture', scope, 10)));
+    assert.equal(requests.filter(({ status }) => status === 'fulfilled').length, 10);
+    const blocked = requests.filter(({ status }) => status === 'rejected');
+    assert.equal(blocked.length, 2);
+    assert.ok(blocked.every(({ reason }) => reason.status === 429 && reason.fields.retryAfter >= 1));
   });
   await app.close();
   let clock=Date.now();

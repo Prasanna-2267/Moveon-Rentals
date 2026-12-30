@@ -1,4 +1,6 @@
 import { exercise } from './rentals.mjs';
+import { createHmac } from 'node:crypto';
+import { cancelBooking, createCheckout, createExtension, receiveRazorpay } from '../razorpay.mjs';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,11 +13,15 @@ import { startLocal } from '../local.mjs';
 import { localAdminAuth } from '../admin-auth.mjs';
 import { localStorageAdapter } from '../storage.mjs';
 import { cleanupAbandoned } from '../retention.mjs';
+import { receive } from '../enquiries.mjs';
+import { registrationVehicleFields } from '../../shared/listingValidation.ts';
 
 test('Private corrections and retention', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'moveon-corrections-'));
   const auth = localAdminAuth();
-  const app = await startLocal(root, async (token) => assert.ok(token), auth);
+  const app = await startLocal(root, async (token) => assert.ok(token), auth, {
+    lookup: async () => ({ state: 'Tamil Nadu' }),
+  });
   t.after(() => app.close());
   const { db } = app;
   const storage = await localStorageAdapter(join(root, '.storage'));
@@ -209,6 +215,18 @@ test('Private corrections and retention', async (t) => {
     await action('published', { photos: photos.map((f) => f.uploadId) });
     await blocked();
   });
+  await t.test('Adding a photo to a published listing keeps the new file private', async () => {
+    const publicPhotos = async () => (await api('vehicles')).find((vehicle) => vehicle.id === id).photos;
+    const before = await publicPhotos();
+    const specs = await api('admin/specifications/' + id);
+    await begin();
+    const added = { ...(await upload('photos')), cover: false };
+    await action('specifications', { reason: 'Added a photo for review', session,
+      data: { photos: [...specs.photos, added] } });
+    assert.equal(d.listing.status, 'published');
+    assert.ok(d.files.some((file) => file.id === added.uploadId && !file.approved_by));
+    assert.deepEqual(await publicPhotos(), before);
+  });
   await t.test('Private owner rate changes preserve published prices and block reuse', async () => {
     await action('rate_link');
     const code = d.editToken;
@@ -315,7 +333,16 @@ test('Private corrections and retention', async (t) => {
       );
       assert.equal((await api(route, followUp)).history[0].note, 'Called');
       await api(route, followUp, 409);
-      const catalogue = JSON.stringify(await api('vehicles'));
+      const vehicles = await api('vehicles');
+      const [publicListing] = vehicles.filter((vehicle) => vehicle.id === id);
+      assert.ok(publicListing);
+      assert.equal(Number(publicListing.month_days), 30);
+      assert.ok(Object.hasOwn(publicListing, 'manufacture_year'));
+      assert.ok(Object.hasOwn(publicListing, 'serving_windows'));
+      for (const field of ['owner_id', 'pickup_address', 'registration_number', 'equipment_notes', 'files']) {
+        assert.ok(!Object.hasOwn(publicListing, field), 'Private listing field: ' + field);
+      }
+      const catalogue = JSON.stringify(vehicles);
       for (const secret of [
         'Demo Customer',
         receipt.reference,
@@ -327,6 +354,236 @@ test('Private corrections and retention', async (t) => {
       ])
         assert.ok(!catalogue.includes(secret));
       await exercise(t, api, id, item.id, bytes, app.origin);
+      await t.test('Vehicle enquiry retries, booking handoff, current pricing and reservation lifecycle', async () => {
+        const ops = (p, body, status) => api('admin/ops/' + p, body && { key: crypto.randomUUID(), ...body }, status);
+        const lead = {
+          turnstile: 'test', data: { ...vehicleQuery.data, name: 'Booking handoff QA',
+            start: '2088-03-12', end: '2088-03-12' },
+        };
+        const submitLead = (body, requestKey = crypto.randomUUID()) => receive(db, async () => {}, requestKey, body);
+        const receipt = await submitLead(lead);
+        const retryKey = crypto.randomUUID();
+        assert.deepEqual(await submitLead(lead, retryKey), receipt);
+        await db.query("UPDATE moveon.enquiries SET created_at=now()-interval '6 minutes' WHERE reference=$1", [receipt.reference]);
+        assert.deepEqual(await submitLead(lead, retryKey), receipt);
+        await assert.rejects(submitLead({ ...lead, data: { ...lead.data, start: '2020-01-01' } }), { status: 422 });
+
+        const [enquiry] = (await ops('enquiries?search=Booking+handoff+QA')).rows;
+        const [customer] = (await ops('customers?id=' + enquiry.customer_id)).rows;
+        assert.equal(customer.name, 'Booking handoff QA');
+        assert.equal(customer.possible_duplicate, true);
+        const [alert] = (await ops('notifications')).rows.filter((row) => row.reference === receipt.reference);
+        assert.equal(alert.type, 'enquiry_created');
+        assert.equal(alert.read, false);
+        await ops('notifications', { id: alert.id });
+        assert.equal((await ops('enquiries?id=' + enquiry.id)).rows[0].id, enquiry.id);
+
+        const conversion = { action: 'create', enquiry_id: enquiry.id, revision: enquiry.revision };
+        await ops('bookings', conversion, 409);
+        for (const status of ['contacted', 'awaiting_owner_response', 'availability_confirmed']) {
+          await ops('enquiries', { action: 'update', id: enquiry.id, revision: conversion.revision,
+            status, note: 'Requested a same-day rental' });
+          conversion.revision++;
+        }
+        await ops('bookings', { ...conversion, revision: enquiry.revision }, 409);
+        await ops('bookings', { ...conversion, end: '2088-03-11' }, 422);
+        assert.equal((await ops('enquiries?id=' + enquiry.id)).rows[0].status, 'availability_confirmed');
+
+        const booking = await ops('bookings', conversion);
+        const duplicate = await ops('bookings', conversion, 409);
+        assert.equal(duplicate.fields.bookingId, booking.id);
+        assert.equal((await ops('enquiries?id=' + enquiry.id)).rows[0].booking_id, booking.id);
+        const calendar = async () => (await ops('calendar?window=2088-03-01&until=2088-03-31')).calendar;
+        assert.equal((await calendar()).find((row) => row.id === booking.id).status, 'awaiting_confirmation');
+        assert.ok(!(await calendar()).some((row) => row.id === enquiry.id));
+        assert.equal((await db.query('SELECT count(*)::int AS count FROM moveon.reserved_days WHERE operation=$1', [booking.id])).rows[0].count, 0);
+        const getBooking = async () => (await ops('bookings?id=' + booking.id)).rows[0];
+        let current = await getBooking();
+        await ops('bookings', { action: 'edit', id: booking.id, revision: current.revision,
+          start: '2088-03-13', end: '2088-03-13', advance: '250', dueDate: '2088-03-12',
+          reason: 'Customer changed dates and agreed an advance' });
+        assert.equal((await calendar()).find((row) => row.id === booking.id).start, '2088-03-13');
+        current = await getBooking();
+        assert.equal(current.advance, 25000);
+        assert.equal(current.dueDate, '2088-03-12');
+        const oldRate = current.confirmation_rate;
+        await db.query("UPDATE moveon.rates SET customer_paise=customer_paise+100 WHERE listing_id=$1 AND period='daily'", [id]);
+        const confirm = { action: 'confirm', id: booking.id, revision: current.revision };
+        assert.equal((await ops('bookings', { ...confirm, reviewedRate: oldRate }, 409)).fields.conflict, 'rate');
+        current = await getBooking();
+        assert.notEqual(current.confirmation_rate, oldRate);
+        await ops('bookings', { ...confirm, reviewedRate: current.confirmation_rate });
+        assert.equal((await calendar()).find((row) => row.id === booking.id).status, 'confirmed');
+        assert.deepEqual((await calendar()).filter((row) => row.booking_id === booking.id)
+          .map(({ status, start, end }) => [status, start, end]).sort(), [
+          ['dropoff_buffer', '2088-03-14', '2088-03-16'],
+          ['pickup_buffer', '2088-03-10', '2088-03-12'],
+        ]);
+        assert.equal((await getBooking()).advance, 25000);
+        assert.equal((await getBooking()).dueDate, '2088-03-12');
+        const quick = { action: 'create', confirmBooking: true, listing_id: id, period: 'daily',
+          start: '2088-03-13', end: '2088-03-13', name: 'Calendar booking QA', phone: '+919000000042' };
+        assert.match((await ops('bookings', quick, 409)).message, /Unavailable.*MOV-BKG/);
+        assert.match((await ops('bookings', { ...quick, start: '2088-03-19', end: '2088-03-19' }, 409)).message, /Unavailable.*MOV-BKG/);
+        assert.equal((await ops('customers?search=Calendar+booking+QA')).count, 0);
+        assert.equal((await ops('bookings?search=Calendar+booking+QA')).count, 0);
+        await ops('bookings', { action: 'cancel', id: booking.id, revision: (await getBooking()).revision,
+          reason: 'Customer cancelled', cancellation: 'No fees' });
+        const cancelledCalendarEntries = (await calendar()).filter((row) => row.id === booking.id || row.booking_id === booking.id);
+        assert.deepEqual(cancelledCalendarEntries.map(({ status, cancelledBy }) => [status, cancelledBy]), [['cancelled', 'moveon']]);
+        assert.equal((await db.query('SELECT count(*)::int AS count FROM moveon.reserved_days WHERE operation=$1', [booking.id])).rows[0].count, 0);
+        const key = crypto.randomUUID();
+        const replacement = await ops('bookings', { ...quick, key });
+        assert.deepEqual(await ops('bookings', { ...quick, key }), replacement);
+        assert.equal((await calendar()).find((row) => row.id === replacement.id).status, 'confirmed');
+        assert.equal((await db.query('SELECT count(*)::int AS count FROM moveon.reserved_days WHERE operation=$1', [replacement.id])).rows[0].count, 7);
+        const [replacementRow] = (await ops('bookings?id=' + replacement.id)).rows;
+        await ops('bookings', { action: 'cancel', id: replacement.id, revision: replacementRow.revision,
+          reason: 'Finished testing rebooking', cancellation: 'No fees' });
+
+        await submitLead({ ...lead, data: { ...lead.data, name: 'Razorpay checkout QA', start: '2088-03-23', end: '2088-03-24' } });
+        const [paymentEnquiry] = (await ops('enquiries?search=Razorpay+checkout+QA')).rows;
+        await ops('enquiries', { action: 'update', id: paymentEnquiry.id, revision: paymentEnquiry.revision,
+          status: 'contacted', note: 'Reviewed for online payment' });
+        const pending = await ops('bookings', { action: 'create', enquiry_id: paymentEnquiry.id, revision: paymentEnquiry.revision + 1 });
+        const [pendingDetails] = (await ops('bookings?id=' + pending.id)).rows;
+        let link;
+        const gateway = async (_path, data) => {
+          link = { ...data, id: 'plink_qa23', short_url: 'https://rzp.io/i/checkoutQA', status: 'created' };
+          return { ok: true, data: link };
+        };
+        await db.transaction((tx) => createCheckout(async (sql, ...args) => (await tx.query(sql, args)).rows,
+          { id: pending.id, revision: pendingDetails.revision }, 'local:review', {}, gateway));
+        const [hold] = (await calendar()).filter((row) => row.booking_id === pending.id);
+        assert.deepEqual([hold.status, hold.start, hold.end], ['payment_hold', '2088-03-20', '2088-03-27']);
+        const [pendingHeld] = (await ops('bookings?id=' + pending.id)).rows;
+        assert.equal(pendingHeld.status, 'awaiting_confirmation');
+        const attemptCancel = (gateway) => db.transaction((tx) => cancelBooking(
+          async (sql, ...args) => (await tx.query(sql, args)).rows,
+          { action: 'cancel', id: pending.id, revision: pendingHeld.revision, reason: 'Hold review', cancellation: 'No fees' },
+          'local:review', {}, true, undefined, gateway));
+        await assert.rejects(attemptCancel(async () => ({ ok: true, data: { id: link.id, status: 'paid' } })),
+          { status: 409, message: /Razorpay link could not be closed/ });
+        assert.ok((await calendar()).some((row) => row.booking_id === pending.id && row.status === 'payment_hold'));
+        const payload = Buffer.from(JSON.stringify({ event: 'payment_link.paid', payload: {
+          payment_link: { entity: { ...link, status: 'paid', amount_paid: link.amount } },
+          payment: { entity: { id: 'pay_qa23', status: 'captured', amount: link.amount, currency: 'INR' } },
+        } }));
+        const secret = 'fixture webhook secret';
+        const signature = createHmac('sha256', secret).update(payload).digest('hex');
+        await assert.rejects(receiveRazorpay(db, payload, '0'.repeat(64), secret), { status: 401 });
+        await receiveRazorpay(db, payload, signature, secret);
+        await receiveRazorpay(db, payload, signature, secret);
+        const [paid] = (await ops('bookings?id=' + pending.id)).rows;
+        assert.equal(paid.status, 'confirmed');
+        assert.equal(paid.balance, 0);
+        assert.equal(paid.depositDue, 0);
+        assert.equal(paid.entries.reduce((sum, entry) => sum + entry.amount, 0), link.amount);
+        assert.equal(paid.razorpayCheckout.status, 'paid');
+        const posted = (await ops('finance?search=pay_qa23')).rows;
+        assert.equal(posted.length, 2);
+        assert.equal(posted.reduce((sum, entry) => sum + entry.amount, 0), link.amount);
+        assert.ok(posted.every((entry) => entry.method === 'Razorpay' && entry.status === 'received'
+          && entry.gateway_status === 'paid' && entry.booking_reference === paid.reference));
+        const verified = await ops('finance?financeView=customer');
+        assert.equal(verified.financeTotal, link.amount);
+        assert.ok(verified.rows.every((entry) => entry.transaction === 'pay_qa23'));
+        await ops('finance', { id: pending.id, revision: paid.revision, kind: 'balance', status: 'received',
+          amount: 1, reason: 'Duplicate manual receipt' }, 409);
+        assert.equal((await calendar()).find((row) => row.id === pending.id).start, '2088-03-23');
+        const extensionEnd = '2088-03-26';
+        let extensionLink;
+        const extend = (row, id) => db.transaction((tx) => createExtension(
+          async (sql, ...args) => (await tx.query(sql, args)).rows,
+          { id: row.id, revision: row.revision, end: extensionEnd }, 'local:review',
+          async (_path, data) => {
+            extensionLink = { ...data, id, short_url: 'https://rzp.io/i/extensionQA', status: 'created' };
+            return { ok: true, data: extensionLink };
+          }));
+        const send = async (event, payment) => {
+          const eventBody = Buffer.from(JSON.stringify({ event, payload: {
+            payment_link: { entity: { ...extensionLink, ...(payment ? { status: 'paid', amount_paid: extensionLink.amount } : {}) } },
+            ...(payment ? { payment: { entity: { id: payment, status: 'captured', amount: extensionLink.amount, currency: 'INR' } } } : {}),
+          } }));
+          return receiveRazorpay(db, eventBody, createHmac('sha256', secret).update(eventBody).digest('hex'), secret);
+        };
+        const reservedThrough = async () => (await db.query(
+          'SELECT max(day)::text AS last FROM moveon.reserved_days WHERE operation=$1', [paid.id])).rows[0].last;
+        const collision = await ops('calendar', { action: 'block', kind: 'owner', listing_id: paid.listing_id,
+          start: '2088-03-29', end: '2088-03-29', reason: 'Competing drop-off day' });
+        await assert.rejects(extend(paid, 'plink_nevercreated'), { status: 409, message: /Unavailable/ });
+        assert.equal(await reservedThrough(), '2088-03-27');
+        const [block] = (await db.query('SELECT revision FROM moveon.operations WHERE id=$1', [collision.id])).rows;
+        await ops('calendar', { action: 'release', id: collision.id, revision: block.revision, reason: 'Continue extension test' });
+        await extend(paid, 'plink_extendexpiry');
+        assert.equal(extensionLink.amount, paid.rent);
+        assert.equal((await ops('bookings?id=' + paid.id)).rows[0].end, '2088-03-24');
+        assert.equal(await reservedThrough(), '2088-03-29');
+        await send('payment_link.expired');
+        assert.equal(await reservedThrough(), '2088-03-27');
+        const [afterExpiry] = (await ops('bookings?id=' + paid.id)).rows;
+        await extend(afterExpiry, 'plink_extendpaid');
+        await send('payment_link.paid', 'pay_extendqa');
+        await send('payment_link.paid', 'pay_extendqa');
+        const [extended] = (await ops('bookings?id=' + paid.id)).rows;
+        assert.equal(extended.status, 'confirmed');
+        assert.equal(extended.end, extensionEnd);
+        assert.equal(extended.rent, paid.rent * 2);
+        assert.equal(extended.balance, 0);
+        assert.equal(extended.entries.filter(({ transaction }) => transaction === 'pay_extendqa').length, 1);
+        assert.equal(await reservedThrough(), '2088-03-29');
+        await ops('bookings', { action: 'cancel', id: pending.id, revision: extended.revision,
+          reason: 'Finished testing Razorpay', cancellation: 'No fees' });
+        const cancelled = (await ops('bookings?id=' + pending.id)).rows[0];
+        for (const [index, entry] of cancelled.entries.entries()) {
+          await ops('finance', { id: pending.id, revision: cancelled.revision + index,
+            kind: entry.kind === 'deposit' ? 'deposit_refund' : 'refund', original: entry.id,
+            amount: entry.amount / 100, date: new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kolkata' }).format(),
+            method: 'UPI', transaction: 'refund-' + index, payer: 'Moveon', recipient: 'Customer', reason: 'QA cleanup' });
+        }
+        await submitLead({ ...lead, data: { ...lead.data, name: 'Unpaid payment link QA', start: '2088-03-23', end: '2088-03-24' } });
+        const [unpaidEnquiry] = (await ops('enquiries?search=Unpaid+payment+link+QA')).rows;
+        await ops('enquiries', { action: 'update', id: unpaidEnquiry.id, revision: unpaidEnquiry.revision,
+          status: 'contacted', note: 'Reviewed for online payment' });
+        const unpaid = await ops('bookings', { action: 'create', enquiry_id: unpaidEnquiry.id, revision: unpaidEnquiry.revision + 1 });
+        const [unpaidDetails] = (await ops('bookings?id=' + unpaid.id)).rows;
+        let cancelledLink;
+        await db.transaction((tx) => createCheckout(async (sql, ...args) => (await tx.query(sql, args)).rows,
+          { id: unpaid.id, revision: unpaidDetails.revision }, 'local:review', {},
+          async (_path, data) => {
+            cancelledLink = { ...data, id: 'plink_cancelqa', short_url: 'https://rzp.io/i/cancelQA', status: 'created' };
+            return { ok: true, data: cancelledLink };
+          }));
+        const [unpaidHeld] = (await ops('bookings?id=' + unpaid.id)).rows;
+        await db.transaction((tx) => cancelBooking(async (sql, ...args) => (await tx.query(sql, args)).rows,
+          { action: 'cancel', id: unpaid.id, revision: unpaidHeld.revision, reason: 'Unpaid link', cancellation: 'Booking withdrawn' },
+          'local:review', {}, true, undefined, async (path) => {
+            assert.equal(path, '/plink_cancelqa/cancel');
+            return { ok: true, data: { id: 'plink_cancelqa', status: 'cancelled' } };
+          }));
+        const [closed] = (await ops('bookings?id=' + unpaid.id)).rows;
+        assert.equal(closed.status, 'cancelled');
+        assert.equal(closed.razorpayCheckout.status, 'cancelled');
+        assert.ok(!(await calendar()).some((row) => row.booking_id === unpaid.id && row.status === 'payment_hold'));
+        const late = Buffer.from(JSON.stringify({ event: 'payment_link.paid', payload: {
+          payment_link: { entity: { ...cancelledLink, status: 'paid', amount_paid: cancelledLink.amount } },
+          payment: { entity: { id: 'pay_lateqa', status: 'captured', amount: cancelledLink.amount, currency: 'INR' } },
+        } }));
+        const lateSignature = createHmac('sha256', secret).update(late).digest('hex');
+        await receiveRazorpay(db, late, lateSignature, secret);
+        await receiveRazorpay(db, late, lateSignature, secret);
+        const lateReceipts = (await ops('finance?search=pay_lateqa')).rows;
+        assert.equal(lateReceipts.length, 2);
+        assert.equal(lateReceipts.reduce((sum, entry) => sum + entry.amount, 0), cancelledLink.amount);
+        assert.ok(lateReceipts.every((entry) => entry.gateway_status === 'needs_review' && entry.booking_status === 'cancelled'));
+        assert.ok(!(await calendar()).some((row) => row.id === unpaid.id && row.status === 'confirmed'));
+        for (const [index, entry] of lateReceipts.entries()) {
+          await ops('finance', { id: unpaid.id, revision: closed.revision + index,
+            kind: entry.kind === 'deposit' ? 'deposit_refund' : 'refund', original: entry.id,
+            amount: entry.amount / 100, date: new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kolkata' }).format(),
+            method: 'Razorpay', transaction: 'refund-late-' + entry.kind, payer: 'Moveon', recipient: 'Customer', reason: 'QA cleanup' });
+        }
+      });
       d = await api(path);
       await action('inactive');
       await api('enquiries', { ...vehicleQuery, data: { ...vehicleQuery.data, message: 'Changed' } }, 409);
@@ -372,5 +629,53 @@ test('Private corrections and retention', async (t) => {
     await access(filePath(proof.id + '.raw'));
     await api(route, { action: 'delete_documents', revision: detail.listing.revision, confirmed: true });
     await assert.rejects(access(filePath(proof.id + '.raw')), { code: 'ENOENT' });
+  });
+  await t.test('Simplified owner correction preserves private files and admin rental terms', async () => {
+    await begin();
+    const fixture = submission();
+    const registration = {
+      submissionVersion: 2,
+      owner: fixture.owner,
+      vehicle: {
+        ...Object.fromEntries(Object.entries(fixture.vehicle).filter(([key]) => registrationVehicleFields.includes(key))),
+        title: 'Simplified correction QA', manufacture_year: 2020, preferred_periods: ['daily'], available_from: '2088-03-12',
+      },
+      rates: { daily: fixture.rates.daily },
+      consents: fixture.consents,
+      photos: [],
+      documents: [{ ...(await upload('documents')), document_type: 'passport' }],
+    };
+    for (let i = 0; i < 3; i++) registration.photos.push({ ...(await upload('photos')), cover: i === 0 });
+    const unsupported = await api('listings', {
+      data: { ...registration, owner: { ...registration.owner, city: 'Unserved district' } },
+      turnstile: 'test',
+    }, 422);
+    assert.ok(unsupported.fields['owner.city']);
+    const { reference } = await api('listings', { data: registration, turnstile: 'test' });
+    const record = (await api('admin/requests')).find((row) => row.reference === reference);
+    const route = 'admin/requests/' + record.id;
+    const specs = await api('admin/specifications/' + record.id);
+    await begin();
+    let detail = await api(route, {
+      action: 'specifications', revision: specs.revision, reason: 'Set pickup separately from the owner address', session,
+      data: { vehicle: { ...specs.vehicle, pickup_address: 'Admin pickup location', deposit_paise: 500000 },
+        rates: specs.rates, documents: specs.documents, photos: specs.photos },
+    });
+    detail = await api(route, { action: 'under_review', revision: detail.listing.revision });
+    detail = await api(route, { action: 'more_info_required', revision: detail.listing.revision, reason: 'Clarify the summary' });
+    const view = await correction(detail.editToken, 'open', {}, 200, record.id);
+    assert.equal(view.submissionVersion, 2);
+    await api('admin/ops/locations', { key: crypto.randomUUID(), name: 'Madurai', state: 'Tamil Nadu', status: 'active', accepts: 'yes' });
+    await begin();
+    await correction(detail.editToken, 'submit', { revision: view.revision, turnstile: 'test', data: {
+      owner: { ...view.owner, city: 'Madurai' }, consents: fixture.consents, rates: view.rates, photos: view.photos, documents: view.documents,
+      vehicle: { ...registration.vehicle, summary: 'Revised kitchen summary' },
+    } }, 200, record.id);
+    const result = await api(route);
+    assert.equal(result.listing.summary, 'Revised kitchen summary');
+    assert.equal(result.owner.city, 'Madurai');
+    assert.equal(result.listing.pickup_address, 'Admin pickup location');
+    assert.equal(Number(result.listing.deposit_paise), 500000);
+    assert.ok(result.files.some((file) => file.document_type === 'passport'));
   });
 });

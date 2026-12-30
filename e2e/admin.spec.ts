@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const sharp = require('../backend/node_modules/sharp');
+test.use({ actionTimeout: 15_000 });
 
 function istDate(offsetDays = 0) {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kolkata' }).format(
@@ -34,11 +35,15 @@ async function mockTurnstile(page: Page) {
 }
 
 async function adminLogin(page: Page, username: string, code: string) {
-  await page.goto('/admin');
-  await page.locator('input[name="name"]').fill(username);
-  await page.locator('input[name="password"]').fill(code);
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  const session = await page.request.post('/api/local-login', { data: { name: username, password: code } });
+  expect(session.ok()).toBeTruthy();
+  await page.goto('/admin', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('#page-heading')).toBeVisible();
+}
+
+async function selectAdmin(page: Page, name: string, option: string | RegExp) {
+  await page.locator('label').filter({ has: page.locator(`input[name="${name}"]`) }).getByRole('button').click();
+  await page.getByRole('option', { name: option, exact: typeof option === 'string' }).click();
 }
 
 test.describe.serial('Moveon Admin & Marketplace E2E', () => {
@@ -63,10 +68,10 @@ test.describe.serial('Moveon Admin & Marketplace E2E', () => {
     await page.getByRole('button', { name: 'Add' }).click();
     await page.locator('input[name="name"]').fill('induction_hob');
     await page.locator('input[name="label"]').fill('Induction Hob');
-    await page.locator('select[name="group"]').selectOption('electrical');
+    await selectAdmin(page, 'group', 'Electrical');
     await page.locator('input[name="position"]').fill('1');
-    await page.locator('select[name="visible"]').selectOption('yes');
-    await page.locator('select[name="status"]').selectOption('active');
+    await selectAdmin(page, 'visible', 'Yes');
+    await selectAdmin(page, 'status', 'Active');
     await page.getByRole('button', { name: 'Save' }).click();
     await expect(page.getByText('Saved')).toBeVisible();
 
@@ -85,9 +90,10 @@ test.describe.serial('Moveon Admin & Marketplace E2E', () => {
     await page.locator('input[name="owner.email"]').fill('vikram-owner@example.com');
     await page.locator('select[name="owner.contact_preference"]').selectOption('phone');
     await page.locator('[name="owner.address"]').fill('42 Guindy Estate');
-    await page.locator('select[name="owner.state"]').selectOption('Tamil Nadu');
-    await page.locator('input[name="owner.city"]').fill('Chennai');
     await page.locator('input[name="owner.pin"]').fill('600032');
+    await page.locator('input[name="owner.city"]').click();
+    await page.getByRole('option', { name: 'Chennai', exact: true }).click();
+    await expect(page.locator('input[name="owner.city"]')).toHaveValue('Chennai');
     await page.getByRole('button', { name: /Next Step/ }).click();
 
     // Step 2: Vehicle & size
@@ -98,9 +104,9 @@ test.describe.serial('Moveon Admin & Marketplace E2E', () => {
     await page
       .locator('textarea[name="vehicle.description"]')
       .fill('Commercial mobile kitchen ready for daily rentals, weddings, and corporate popups across Chennai.');
-    await page.locator('select[name="vehicle.ownership"]').selectOption('self');
-    await page.locator('input[name="vehicle.registration_applicable"][value="no"]').check();
-    await page.locator('input[name="vehicle.operational"][value="yes"]').check();
+    await expect(page.locator('select[name="vehicle.condition"] option[value="needs_repair"]')).toHaveCount(0);
+    await expect(page.locator('[name="vehicle.ownership"]')).toHaveCount(0);
+    await page.getByLabel('Manufacturing year').selectOption('2020');
     await page.locator('input[name="vehicle.length"]').fill('14');
     await page.locator('input[name="vehicle.width"]').fill('7');
     await page.locator('input[name="vehicle.height"]').fill('8');
@@ -113,57 +119,59 @@ test.describe.serial('Moveon Admin & Marketplace E2E', () => {
     await expect(page.getByLabel('Induction Hob')).toBeVisible();
     await page.getByLabel('Induction Hob').check();
     await page.locator('input[name="vehicle.exclusions"][value="no"]').check();
-    await page.locator('input[name="vehicle.electrical"][value="no"]').check();
-    await page.locator('input[name="vehicle.fresh_tank"][value="no"]').check();
-    await page.locator('input[name="vehicle.waste_tank"][value="no"]').check();
-    await page.locator('input[name="vehicle.external_water"][value="yes"]').check();
+    await expect(page.locator('[name="vehicle.electrical"]')).toHaveCount(0);
     await page.getByRole('button', { name: /Next Step/ }).click();
 
-    // Step 4: Price & availability (Owner rate ₹8,000, deposit ₹5,000, max duration 5 days)
-    await page.locator('input[name="rates.daily"]').fill('8000');
-    await page.locator('input[name="vehicle.deposit_paise"]').fill('5000');
-    await page.locator('input[name="vehicle.negotiable"][value="no"]').check();
-    await page.locator('input[name="vehicle.min_duration"]').fill('1');
-    await page.locator('select[name="vehicle.min_unit"]').selectOption('days');
-    await page.locator('input[name="vehicle.max_duration"]').fill('5');
-    await page.locator('select[name="vehicle.max_unit"]').selectOption('days');
-    await page.locator('select[name="vehicle.taxes"]').selectOption('excluded');
-    await page.locator('input[name="vehicle.city"]').fill('Chennai');
-    await page.locator('input[name="vehicle.pin"]').fill('600032');
-    await page.locator('[name="vehicle.pickup_address"]').fill('Private Yard Guindy');
-    await page.locator('select[name="vehicle.availability"]').selectOption('now');
+    // Step 4: Enter rates for each selected rental type.
     await page.locator('input[name="vehicle.preferred_periods"][value="daily"]').check();
-    await page.locator('input[name="vehicle.event_use"][value="yes"]').check();
-    await page.locator('input[name="vehicle.business_use"][value="yes"]').check();
-    await page.locator('input[name="vehicle.pickup"][value="yes"]').check();
-    await page.locator('input[name="vehicle.delivery"][value="no"]').check();
+    await page.locator('input[name="vehicle.preferred_periods"][value="weekly"]').check();
+    await page.locator('input[name="rates.daily"]').fill('8000');
+    const availability = page.getByRole('button', { name: /^Available from/ });
+    await availability.click();
+    await page.getByRole('dialog', { name: 'Choose date' }).getByRole('button', { name: 'Today', exact: true }).click();
+    await expect(page.locator('input[name="vehicle.available_from"]')).toHaveValue(istDate());
+    await page.getByRole('button', { name: /Next Step/ }).click();
+    await expect(page.getByText('A price greater than ₹0 is required.')).toBeVisible();
+    await page.locator('input[name="rates.weekly"]').fill('40000');
     await page.getByRole('button', { name: /Next Step/ }).click();
 
     // Step 5: Photos & documents (upload 3 photos)
     const photoInput = page.locator('input[type="file"]').first();
+    await photoInput.setInputFiles(Array.from({ length: 6 }, (_, i) => ({
+      name: `extra${i}.jpg`, mimeType: 'image/jpeg', buffer: tinyJpg,
+    })));
+    await expect(page.getByRole('alert')).toContainText('Select up to 5 more photos');
     await photoInput.setInputFiles([
       { name: 'truck1.jpg', mimeType: 'image/jpeg', buffer: tinyJpg },
       { name: 'truck2.jpg', mimeType: 'image/jpeg', buffer: tinyJpg },
       { name: 'truck3.jpg', mimeType: 'image/jpeg', buffer: tinyJpg },
     ]);
     await expect(page.getByText('Ready · Cover photo')).toBeVisible();
-    await expect(page.locator('text=Ready')).toHaveCount(3);
-    await page.getByRole('button', { name: /Review listing/ }).click();
+    await expect(page.locator('.lv-file').filter({ hasText: 'Ready' })).toHaveCount(3);
+    await expect(page.getByLabel('Document type').locator('option[value="masked_aadhaar"]')).toHaveText('Masked Aadhaar');
+    await expect(page.getByLabel('Document type').locator('option[value="passport"]')).toHaveText('Passport');
+    await page.getByLabel('Document type').selectOption('pan');
+    await page.locator('[data-path="documents"] input[type="file"]').setInputFiles({
+      name: 'sample-verification.jpg', mimeType: 'image/jpeg', buffer: tinyJpg,
+    });
+    await expect(page.locator('[data-path="documents"] .lv-file')).toContainText('Ready');
 
     // Step 6: Review, Defects already defaulted/Step 6 check? Step 5 -> Review? Wait: model has 6 steps if defects was on step 6 or step 5 — wait let's check defects on Step 6 or if we hit Submit!
-    // Check if 'Known damage or defects' or Declarations appears
-    await page.locator('textarea[name="vehicle.defects"]').fill('None');
-    await page.locator('input[name="vehicle.inspection"][value="no"]').check();
-    // Wait: Review step is Step 6 ('Review & submit') OR Inspection was Step 6 in 7 pages? No, Inspection is Step 5 in Listing! Check Review button
-    if (await page.locator('input[name="consents.terms"]').isVisible()) {
-      await page.locator('input[name="consents.terms"]').check();
-      await page.locator('input[name="consents.privacy"]').check();
-      await page.locator('input[name="consents.accuracy_authority"]').check();
-      await page.locator('input[name="consents.contact"]').check();
-      await page.getByRole('button', { name: /Submit Vehicle for Verification/ }).click();
-    } else {
-      await page.getByRole('button', { name: /Next Step|Review/ }).click();
+    await page.getByRole('button', { name: 'Review listing', exact: true }).click();
+    await expect(page.locator('[name="vehicle.defects"]')).toHaveCount(0);
+    await expect(page.getByRole('checkbox', { name: /I take responsibility for it and confirm that I have authority/ })).toBeVisible();
+    for (const name of ['terms', 'privacy', 'accuracy_authority', 'contact']) {
+      await page.locator(`input[name="consents.${name}"]`).check();
     }
+    const submitListing = page.getByRole('button', { name: 'Submit Vehicle for Verification' });
+    await page.route('**/api/listings', async (route) => {
+      const body = route.request().postDataJSON();
+      body.data.owner.state = 'Kerala';
+      await route.continue({ postData: JSON.stringify(body) });
+    }, { times: 1 });
+    await submitListing.click();
+    await expect(page.getByRole('alert')).toContainText('The state must match the PIN code.');
+    await submitListing.click();
     await expect(page.getByText(/Vehicle submitted for review/i)).toBeVisible();
     const refText = await page.locator('.lv-success strong').textContent();
     expect(refText).toMatch(/^MOV-LST-/);
@@ -171,27 +179,90 @@ test.describe.serial('Moveon Admin & Marketplace E2E', () => {
     // Admin reviews, prices (+25% commission -> ₹10,000), approves photos & publishes
     await adminLogin(page, 'review', meta.adminCode);
     await page.getByRole('button', { name: 'Vehicle Listings' }).click();
-    await page.locator('.rq-row', { hasText: 'E2E Culinary Truck' }).getByRole('button', { name: /Open request/ }).click();
+    await page.getByRole('row', { name: /E2E Culinary Truck/ }).getByRole('button', { name: /Open request/ }).click();
+    await expect(page.getByRole('tablist', { name: 'Vehicle listing views' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Location', exact: true })).toHaveCount(0);
+    const listingTabs = page.getByRole('tablist', { name: 'Listing sections' });
+    await expect(listingTabs.getByRole('tab', { name: 'Details' })).toHaveAttribute('aria-selected', 'true');
+    await listingTabs.getByRole('tab', { name: 'Details' }).press('ArrowRight');
+    await expect(page.getByRole('tabpanel', { name: 'Owner' })).toBeVisible();
+    await expect(page.getByRole('tabpanel', { name: 'Details' })).toBeHidden();
+    await listingTabs.getByRole('tab', { name: 'Documents' }).click();
+    const documentPopup = page.waitForEvent('popup');
+    await page.getByRole('button', { name: 'PAN · sample-verification.jpg' }).click();
+    const document = await documentPopup;
+    await document.waitForURL(/\/api\/admin\/documents\//);
+    await document.close();
+    await listingTabs.getByRole('tab', { name: 'Details' }).click();
+    const dimensions = page.getByRole('region', { name: 'Dimensions and layout' });
+    await dimensions.getByRole('button', { name: 'Edit Dimensions and layout' }).click();
+    const dimensionsEditor = dimensions;
+    await dimensionsEditor.locator('[name="vehicle.length"]').fill('15');
+    await dimensionsEditor.getByLabel('Reason').fill('Measured the truck');
+    await dimensionsEditor.getByRole('button', { name: 'Save changes' }).click();
+    await expect(dimensions.getByText('15', { exact: true })).toBeVisible();
+    await listingTabs.getByRole('tab', { name: 'Owner' }).click();
+    const address = page.getByRole('region', { name: 'Address', exact: true });
+    await address.getByRole('button', { name: 'Edit Address' }).click();
+    const addressEditor = address;
+    await addressEditor.locator('[name="owner.address"]').fill('42 Guindy Estate, Block A');
+    await addressEditor.getByLabel('Reason').fill('Confirmed address with owner');
+    await addressEditor.getByRole('button', { name: 'Save changes' }).click();
+    await expect(address.getByText('42 Guindy Estate, Block A')).toBeVisible();
+    await listingTabs.getByRole('tab', { name: 'Details' }).click();
+    const description = page.getByRole('region', { name: 'Public description' });
+    await description.getByRole('button', { name: 'Edit Public description' }).click();
+    const descriptionEditor = description;
+    await descriptionEditor.locator('[name="summary"]').fill('Verified stainless steel kitchen.');
+    await descriptionEditor.getByRole('button', { name: 'Save details' }).click();
+    await expect(description.getByText('Verified stainless steel kitchen.')).toBeVisible();
+    await listingTabs.getByRole('tab', { name: 'Photos' }).click();
+    await page.getByRole('button', { name: 'Add photos' }).click();
+    await page.locator('input[type="file"]').setInputFiles({
+      name: 'admin-photo.jpg', mimeType: 'image/jpeg', buffer: tinyJpg,
+    });
+    await page.getByLabel('Reason').fill('Add an exterior photo');
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await expect(page.getByRole('img', { name: 'admin-photo.jpg' })).toBeVisible();
+    await page.getByRole('button', { name: 'Move photo up' }).last().click();
+    await expect(page.getByRole('img', { name: 'admin-photo.jpg' })).toBeVisible();
+    await listingTabs.getByRole('tab', { name: 'Public preview' }).click();
+    const preview = page.getByRole('region', { name: 'Public listing preview' });
+    await expect(preview.getByRole('heading', { name: 'Vehicle Overview' })).toBeVisible();
+    await expect(preview.getByText('PAN · sample-verification.jpg')).toHaveCount(0);
+    await listingTabs.getByRole('tab', { name: 'Details' }).click();
+    const requests = await (await page.request.get('/api/admin/requests')).json();
+    const listingId = requests.find((row: { reference: string }) => row.reference === refText).id;
+    const specs = (await (await page.request.get('/api/admin/specifications/' + listingId)).json());
+    const upload = await (await page.request.post('/api/upload-sessions', { data: { turnstile: 'test' } })).json();
+    const adjustment = await page.request.post('/api/admin/requests/' + listingId, { data: {
+      action: 'specifications', revision: specs.revision, reason: 'Admin-set rental deposit',
+      session: upload.session, data: { vehicle: { ...specs.vehicle, deposit_paise: 500000 },
+        rates: specs.rates, photos: specs.photos, documents: specs.documents },
+    } });
+    expect(adjustment.status(), await adjustment.text()).toBe(200);
+    await page.getByRole('button', { name: 'Reload', exact: true }).click();
     await page.getByRole('button', { name: 'Start review', exact: true }).click();
+    await listingTabs.getByRole('tab', { name: 'Photos' }).click();
+    for (const photo of await page.getByRole('checkbox', { name: /Approve photo/ }).all()) await photo.check();
     await page.getByRole('button', { name: 'Approve', exact: true }).click();
 
-    await page.getByRole('button', { name: 'Pricing', exact: true }).click();
+    await page.getByRole('tab', { name: 'Pricing', exact: true }).click();
     await page.locator('input[aria-label="daily commission"]').fill('25');
+    await page.getByLabel('weekly commission', { exact: true }).fill('25');
     await expect(page.getByText('₹10,000')).toBeVisible();
     await page.getByLabel('Pricing reason').fill('Approved 25% standard commission');
     await page.getByRole('button', { name: 'Save pricing', exact: true }).click();
 
-    await page.getByRole('button', { name: 'Details', exact: true }).click();
-    const photoBoxes = page.locator('section', { hasText: 'Vehicle photos' }).locator('input[type="checkbox"]');
-    const boxCount = await photoBoxes.count();
-    for (let i = 0; i < boxCount; i++) {
-      await photoBoxes.nth(i).check();
-    }
+    await page.getByRole('tab', { name: 'Details', exact: true }).click();
+    const publication = page.waitForResponse((response) => response.url().includes('/api/admin/requests/') &&
+      response.request().method() === 'POST' && response.request().postDataJSON().action === 'published');
     await page.getByRole('button', { name: 'Publish', exact: true }).click();
-    await expect(page.locator('h2 .rq-chip', { hasText: 'Published' })).toBeVisible();
+    await page.getByRole('button', { name: 'Confirm & Publish' }).click();
+    expect((await publication).ok()).toBeTruthy();
 
     // Public Browse & VehicleDetailsPage verify public fields ONLY (no owner phone/email/₹8,000/commission)
-    await page.goto('/browse');
+    await page.goto('/browse', { waitUntil: 'domcontentloaded' });
     await expect(page.getByText('E2E Culinary Truck')).toBeVisible();
     const detailsLink = page.locator('article', { hasText: 'E2E Culinary Truck' }).getByRole('link', { name: 'View Details' });
     const href = await detailsLink.getAttribute('href');
@@ -202,6 +273,7 @@ test.describe.serial('Moveon Admin & Marketplace E2E', () => {
     await expect(page.getByText('₹10,000', { exact: true }).first()).toBeVisible();
     const bodyText = await page.locator('main').textContent();
     expect(bodyText).not.toContain('vikram-owner@example.com');
+    expect(bodyText).not.toContain('sample-verification.jpg');
     expect(bodyText).not.toContain('9840012345');
     expect(bodyText).not.toContain('₹8,000');
   });
@@ -216,163 +288,147 @@ test.describe.serial('Moveon Admin & Marketplace E2E', () => {
       .jpeg()
       .toBuffer();
 
-    await mockTurnstile(page);
-
-    // Public vehicle enquiry -> MOV-ENQ-000001
-    await page.goto('/vehicles/' + vehicleId);
     const tomorrow = istDate(1);
-    await page.locator('select[name="period"]').selectOption('daily');
-    await page.locator('input[name="start"]').fill(tomorrow);
-    await page.locator('input[name="end"]').fill(tomorrow);
-    await page.locator('input[name="name"]').fill('Karan Catering');
-    await page.locator('input[name="phone"]').fill('9840055566');
-    await page.locator('input[name="consent"]').check();
-    await page.getByRole('button', { name: /Enquire Now/i }).click();
-    await expect(page.getByText(/MOV-ENQ-000001/)).toBeVisible();
+    const enquiry = await page.request.post('/api/enquiries', {
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      data: { turnstile: 'test', data: { source: 'vehicle', listing: vehicleId, period: 'daily',
+        start: tomorrow, end: tomorrow, name: 'Karan Catering', phone: '9840055566', consent: 'yes' } },
+    });
+    expect(enquiry.ok()).toBeTruthy();
+    const { reference: enquiryRef } = await enquiry.json();
 
     // Admin converts enquiry -> booking & confirms
     await adminLogin(page, 'review', meta.adminCode);
     await page.getByRole('button', { name: 'Customer Enquiries' }).click();
-    await page.locator('.rq-row', { hasText: 'MOV-ENQ-000001' }).getByRole('button', { name: 'Open' }).click();
-    await page.getByRole('button', { name: 'Convert to booking' }).click();
+    await page.getByRole('row', { name: new RegExp(enquiryRef) }).getByRole('button', { name: 'Open' }).click();
+    await expect(page.getByRole('region', { name: 'Rental request' })).toContainText('E2E Culinary Truck');
+    await expect(page.getByRole('region', { name: 'Customer', exact: true })).toContainText('Karan Catering');
+    await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button', { name: 'Enquiries' }).click();
+    await page.getByRole('row', { name: new RegExp(enquiryRef) }).getByRole('button', { name: 'Open' }).click();
+    await page.getByRole('tablist', { name: 'Enquiry sections' }).getByRole('tab', { name: 'Activity' }).click();
+    await page.getByRole('button', { name: 'Follow up / assign' }).click();
+    await selectAdmin(page, 'status', 'Contacted');
+    await page.locator('[name="note"]').fill('Contacted customer');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.getByRole('tablist', { name: 'Enquiry sections' }).getByRole('tab', { name: 'Activity' }).click();
+    await page.getByRole('button', { name: 'Proceed to book' }).click();
     await page.getByRole('button', { name: 'Save' }).click();
-    await expect(page.locator('h2 .rq-chip', { hasText: 'Draft' })).toBeVisible();
-    bookingRef = (await page.locator('.rq-box h2').first().textContent())?.match(/MOV-BKG-\d+/)?.[0] || '';
+    const pending = page.getByRole('heading', { name: /MOV-BKG-.*Awaiting confirmation/i });
+    await expect(pending).toBeVisible();
+    bookingRef = (await pending.textContent())?.match(/MOV-BKG-\d+/)?.[0] || '';
     expect(bookingRef).toMatch(/^MOV-BKG-/);
 
     await page.getByRole('button', { name: 'Confirm', exact: true }).click();
     await page.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(page.locator('h2 .rq-chip', { hasText: 'Confirmed' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /MOV-BKG-.*Confirmed/i })).toBeVisible();
 
     // Check public page shows Unavailable today after reserving today OR verify tomorrow/next available when blocked today via Calendar
-    await page.getByRole('button', { name: 'Check availability' }).click();
     const todayStr = istDate(0);
-    await page.getByRole('button', { name: 'Block dates' }).click();
-    await page.locator('select[name="listing_id"]').selectOption(vehicleId);
-    await page.locator('select[name="kind"]').selectOption('owner');
-    await page.locator('input[name="start"]').fill(todayStr);
-    await page.locator('input[name="end"]').fill(todayStr);
-    await page.locator('[name="reason"]').fill('Pre-rental prep');
-    await page.getByRole('button', { name: 'Save' }).click();
-    await page.locator('#admin-sidebar').getByRole('button', { name: 'Bookings', exact: true }).click();
-    await page.locator('.rq-row', { hasText: bookingRef }).getByRole('button', { name: 'Open' }).click();
+    const block = await page.request.post('/api/admin/ops/calendar', { data: {
+      key: crypto.randomUUID(), action: 'block', listing_id: vehicleId, kind: 'owner',
+      start: todayStr, end: todayStr, reason: 'Pre-rental prep',
+    } });
+    expect(block.ok()).toBeTruthy();
 
     // Verify public /vehicles/:id shows next available date when unavailable today (after tomorrow ends: today+2) without booking details
     const checkPage = await page.context().newPage();
-    await checkPage.goto('/vehicles/' + vehicleId);
+    await checkPage.goto('/vehicles/' + vehicleId, { waitUntil: 'domcontentloaded' });
     await expect(checkPage.getByText(/Unavailable today · Next available/).first()).toBeVisible();
     const pubContent = await checkPage.locator('main').textContent();
     expect(pubContent).not.toContain('Karan Catering');
     expect(pubContent).not.toContain(bookingRef);
     await checkPage.close();
 
+    const navigation = page.getByRole('navigation', { name: 'Admin Navigation' });
+    async function openLedger() {
+      await navigation.getByRole('button', { name: 'Payments & Finance', exact: true }).click();
+      const ledgerTools = page.getByRole('button', { name: 'Ledger tools', exact: true });
+      if (await ledgerTools.isVisible()) await ledgerTools.click();
+      const workspace = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Payment workspace', exact: true }) }).last();
+      await workspace.getByRole('button', { name: 'Customer', exact: true }).click();
+      await page.getByRole('option', { name: 'Karan Catering', exact: true }).click();
+      await workspace.getByRole('button', { name: 'Manage booking ledger', exact: true }).click();
+      await workspace.getByRole('button', { name: 'Open full ledger form', exact: true }).click();
+    }
+    async function saveLedger() {
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Payment workspace', exact: true })).toBeVisible();
+      await navigation.getByRole('button', { name: 'Bookings', exact: true }).click();
+      await page.getByRole('row').filter({ hasText: bookingRef }).getByRole('button', { name: 'Open', exact: true }).click();
+    }
+
     // Record Moveon delivery charge ₹1,000
-    await page.getByRole('button', { name: 'Record transaction' }).click();
-    await page.locator('select[name="kind"]').selectOption('charge');
+    await openLedger();
+    await selectAdmin(page, 'kind', 'Charge');
     await page.locator('input[name="amount"]').fill('1000');
     await page.locator('input[name="payer"]').fill('Karan Catering');
-    await page.locator('select[name="beneficiary"]').selectOption('moveon');
-    await page.locator('select[name="type"]').selectOption('delivery');
+    await selectAdmin(page, 'beneficiary', 'Moveon');
+    await selectAdmin(page, 'type', 'Delivery');
     await page.locator('[name="reason"]').fill('Moveon delivery charge');
-    await page.getByRole('button', { name: 'Save' }).click();
+    await saveLedger();
 
-    // Record Deposit ₹5,000
-    await page.getByRole('button', { name: 'Record transaction' }).click();
-    await page.locator('select[name="kind"]').selectOption('deposit');
-    await page.locator('input[name="amount"]').fill('5000');
-    await page.locator('input[name="payer"]').fill('Karan Catering');
-    await page.locator('input[name="recipient"]').fill('Moveon');
-    await page.locator('input[name="method"]').fill('UPI');
-    await page.locator('input[name="transaction"]').fill('DEP-E2E-1');
-    await page.locator('input[name="holder"]').fill('Moveon');
-    await page.locator('select[name="status"]').selectOption('received');
-    await page.locator('[name="reason"]').fill('Security deposit collected');
-    await page.getByRole('button', { name: 'Save' }).click();
+    // Seed legacy receipts for the accounting assertions. The UI uses Razorpay for new customer payments.
+    async function addLegacyReceipt(kind: string, amount: number, transaction: string) {
+      const lookup = await page.request.get('/api/admin/ops/bookings?search=' + bookingRef);
+      expect(lookup.ok()).toBeTruthy();
+      const { rows: [booking] } = await lookup.json();
+      const posted = await page.request.post('/api/admin/ops/finance', { data: {
+        action: 'finance', key: crypto.randomUUID(), id: booking.id, revision: booking.revision,
+        kind, amount, transaction, status: 'received', payer: 'Karan Catering', recipient: 'Moveon',
+        method: 'UPI', date: istDate(), reason: 'Legacy receipt fixture', ...(kind === 'deposit' ? { holder: 'Moveon' } : {}),
+      } });
+      expect(posted.ok()).toBeTruthy();
+      await page.getByRole('button', { name: 'Reload', exact: true }).click();
+    }
+    await addLegacyReceipt('deposit', 5000, 'DEP-E2E-1');
+    await addLegacyReceipt('advance', 4000, 'ADV-E2E-1');
 
-    // Record Advance ₹4,000
-    await page.getByRole('button', { name: 'Record transaction' }).click();
-    await page.locator('select[name="kind"]').selectOption('advance');
-    await page.locator('input[name="amount"]').fill('4000');
-    await page.locator('input[name="payer"]').fill('Karan Catering');
-    await page.locator('input[name="recipient"]').fill('Moveon');
-    await page.locator('input[name="method"]').fill('UPI');
-    await page.locator('input[name="transaction"]').fill('ADV-E2E-1');
-    await page.locator('select[name="status"]').selectOption('received');
-    await page.locator('[name="reason"]').fill('Initial advance');
-    await page.getByRole('button', { name: 'Save' }).click();
-
-    // Verify Summary + DL: Paid ₹4,000 · Balance ₹7,000 · Commission ₹2,000 · Due ₹11,000 · Owner Payable ₹8,000
+    // Verify the displayed balance and the total including delivery.
     const summary = page.getByRole('region', { name: 'Booking and financial summary' });
     await expect(summary).toContainText('₹4,000 paid · ₹7,000 due');
     await expect(summary).toContainText('₹2,000 comm · ₹8,000 owner');
-    await expect(page.locator('dl').first()).toContainText('₹11,000');
+    const response = await page.request.get('/api/admin/ops/bookings?search=' + bookingRef);
+    expect(response.ok()).toBeTruthy();
+    expect((await response.json()).rows[0].due).toBe(1100000);
 
-    // Record Balance ₹7,000
-    await page.getByRole('button', { name: 'Record transaction' }).click();
-    await page.locator('select[name="kind"]').selectOption('balance');
-    await page.locator('input[name="amount"]').fill('7000');
-    await page.locator('input[name="payer"]').fill('Karan Catering');
-    await page.locator('input[name="recipient"]').fill('Moveon');
-    await page.locator('input[name="method"]').fill('UPI');
-    await page.locator('input[name="transaction"]').fill('BAL-E2E-1');
-    await page.locator('select[name="status"]').selectOption('received');
-    await page.locator('[name="reason"]').fill('Final rental + delivery balance');
-    await page.getByRole('button', { name: 'Save' }).click();
+    await addLegacyReceipt('balance', 7000, 'BAL-E2E-1');
 
     await expect(summary).toContainText('₹11,000 paid · ₹0 due');
 
-    // Mark Agreement not required + Handover + Return
-    await page.getByRole('button', { name: 'Agreement' }).click();
-    await page.locator('input[name="exempt"]').check();
-    await page.getByRole('button', { name: 'Save' }).click();
+    // Upload the agreement, then record handover and return.
+    await page.getByRole('button', { name: 'Upload agreement' }).click();
+    await page.locator('input[name="file"]').setInputFiles({ name: 'agreement.jpg', mimeType: 'image/jpeg', buffer: proofJpg });
+    await page.getByRole('button', { name: 'Upload agreement' }).click();
+    await expect(page.getByRole('button', { name: 'View agreement', exact: true })).toBeVisible();
 
     await page.getByRole('button', { name: 'Handover', exact: true }).click();
-    await page.locator('[name="notes"]').fill('Handed over clean with tools');
-    await page.locator('input[name="file"]').setInputFiles({
-      name: 'handover.jpg',
-      mimeType: 'image/jpeg',
-      buffer: proofJpg,
-    });
-    await page.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(page.locator('h2 .rq-chip', { hasText: 'Active' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /MOV-BKG-.*Active/i })).toBeVisible();
 
-    await page.getByRole('button', { name: 'Return', exact: true }).click();
-    await page.locator('[name="notes"]').fill('Returned clean, zero damage');
-    await page.locator('input[name="file"]').setInputFiles({
-      name: 'return.jpg',
-      mimeType: 'image/jpeg',
-      buffer: proofJpg,
-    });
-    await page.getByRole('button', { name: 'Save' }).click();
-    await expect(page.locator('h2 .rq-chip', { hasText: 'Completed' })).toBeVisible();
+    await page.getByRole('button', { name: 'Truck returned', exact: true }).click();
+    await expect(page.getByRole('heading', { name: /MOV-BKG-.*Completed/i })).toBeVisible();
 
     // Deposit refund ₹5,000 + Payout ₹8,000
-    await page.getByRole('button', { name: 'Record transaction' }).click();
-    await page.locator('select[name="kind"]').selectOption('deposit_refund');
-    const depVal = await page
-      .locator('select[name="original"] option')
-      .filter({ hasText: 'deposit' })
-      .first()
-      .getAttribute('value');
-    if (depVal) await page.locator('select[name="original"]').selectOption(depVal);
+    await openLedger();
+    await selectAdmin(page, 'kind', 'Deposit refund');
+    await selectAdmin(page, 'original', /· deposit ·/);
     await page.locator('input[name="amount"]').fill('5000');
     await page.locator('input[name="payer"]').fill('Moveon');
     await page.locator('input[name="recipient"]').fill('Karan Catering');
     await page.locator('input[name="method"]').fill('Bank');
     await page.locator('input[name="transaction"]').fill('DEPREF-E2E-1');
     await page.locator('[name="reason"]').fill('Deposit refunded cleanly');
-    await page.getByRole('button', { name: 'Save' }).click();
+    await saveLedger();
 
-    await page.getByRole('button', { name: 'Record transaction' }).click();
-    await page.locator('select[name="kind"]').selectOption('payout');
+    await openLedger();
+    await selectAdmin(page, 'kind', 'Payout');
     await page.locator('input[name="amount"]').fill('8000');
     await page.locator('input[name="payer"]').fill('Moveon');
     await page.locator('input[name="recipient"]').fill('Vikram Foods');
     await page.locator('input[name="method"]').fill('Bank');
     await page.locator('input[name="transaction"]').fill('OUT-E2E-1');
-    await page.locator('select[name="status"]').selectOption('paid');
+    await selectAdmin(page, 'status', 'Paid');
     await page.locator('[name="reason"]').fill('Owner payout completed');
-    await page.getByRole('button', { name: 'Save' }).click();
+    await saveLedger();
 
     await expect(summary).toContainText('₹8,000 paid · ₹0 held');
   });
@@ -409,20 +465,21 @@ test.describe.serial('Moveon Admin & Marketplace E2E', () => {
 
     await adminLogin(page, 'sec_e2e', secCode);
     await page.getByRole('button', { name: 'Bookings' }).click();
-    await page.locator('.rq-row', { hasText: bookingRef }).getByRole('button', { name: 'Open' }).click();
+    await page.getByRole('row', { name: new RegExp(bookingRef) }).getByRole('button', { name: 'Open' }).click();
     const bookingText = (await page.locator('main').textContent()) || '';
     expect(bookingText).not.toContain('₹8,000');
     expect(bookingText).not.toContain('₹2,000');
     expect(bookingText).not.toContain('Commission & Owner Payable');
 
     await page.getByRole('button', { name: 'Vehicle Listings' }).click();
-    await page.locator('.rq-row', { hasText: 'E2E Culinary Truck' }).getByRole('button', { name: /Open request/ }).click();
+    await page.getByRole('tab', { name: 'Published' }).click();
+    await page.getByRole('row', { name: /E2E Culinary Truck/ }).getByRole('button', { name: 'Open', exact: true }).click();
     const reqText = (await page.locator('main').textContent()) || '';
     expect(reqText).not.toContain('₹8,000');
     expect(reqText).not.toContain('25%');
 
     await page.getByRole('button', { name: 'Owners' }).click();
-    await page.locator('.rq-row', { hasText: 'Vikram Foods' }).getByRole('button', { name: 'Open' }).click();
+    await page.getByRole('row', { name: /Vikram Foods/ }).getByRole('button', { name: 'Open' }).click();
     const ownerText = (await page.locator('main').textContent()) || '';
     expect(ownerText).not.toContain('₹8,000');
     expect(ownerText).not.toContain('₹2,000');
@@ -462,9 +519,10 @@ test.describe.serial('Moveon Admin & Marketplace E2E', () => {
       await page.getByRole('button', { name: 'Open admin menu' }).click();
       await page
         .getByRole('navigation', { name: 'Admin Navigation' })
-        .getByRole('button', { name: new RegExp(`^${label}(?:\\s+\\d+\\s+unread)?$`) })
+        .getByRole('button', { name: new RegExp(`^${label}(?:\\s+\\d+(?:\\s+unread)?)?$`) })
         .click();
       await expect(page.locator('#page-heading')).toHaveText(label);
+      await expect(page.getByRole('status').filter({ hasText: /^Loading .+…$/ })).toHaveCount(0);
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth - window.innerWidth,
       );

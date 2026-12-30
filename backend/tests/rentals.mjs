@@ -256,6 +256,7 @@ export async function exercise(t, api, id, enquiry, photo, origin) {
     await post('locations', { name: 'Test City', state: 'Tamil Nadu', status: 'active', accepts: 'yes' });
     await post('options', {
       name: 'test_grill',
+      label: 'Test commercial grill',
       group: 'cooking',
       visible: 'yes',
       status: 'active',
@@ -285,18 +286,31 @@ export async function exercise(t, api, id, enquiry, photo, origin) {
       directory.options[0].name === 'test_grill' || directory.options[1].name === 'test_grill',
       true,
     );
-    assert.equal(directory.cities[0].name, 'Test City');
+    assert.ok(directory.cities.some((city) => city.name === 'Test City'));
     assert.ok(!JSON.stringify(directory).includes('internal@example.test'));
     const [option] = await get('options?search=test_grill');
-    await post('options', { ...option, status: 'inactive' });
+    assert.equal((await get('options')).length, directory.options.length);
+    await post('options', { id: option.id, revision: option.revision, action: 'set_enabled', enabled: false });
+    await post('options', { id: option.id, revision: option.revision, action: 'set_enabled', enabled: true }, 409);
+    const disabledDirectory = await api('directory');
+    assert.ok(disabledDirectory.options.every((item) => item.name !== 'test_grill'));
+    assert.deepEqual(disabledDirectory.equipment.test_grill, { group: 'cooking', label: 'Test commercial grill' });
+    await post('options', { id: option.id, revision: option.revision + 1, action: 'set_enabled', enabled: true });
+    await post('options', { ...option, revision: option.revision + 2, status: 'inactive' });
     assert.ok(!(await api('directory')).options.some((o) => o.name === 'test_grill'));
-    await post('options', { ...option, revision: 2, position: '0', visible: 'no' });
+    await post('options', { ...option, revision: option.revision + 3, position: '0', visible: 'no' });
     assert.equal((await api('directory')).options[0].visible, 'no');
     const location = { name: 'Chennai', state: 'Tamil Nadu', status: 'inactive', accepts: 'no' };
-    await post('locations', location, 409);
-    const managed = await post('locations', { ...location, confirm: true });
+    const [managed] = await get('locations?search=Chennai');
+    await post('locations', { ...location, id: managed.id, revision: managed.revision }, 409);
+    await post('locations', { action: 'set_enabled', id: managed.id, revision: managed.revision, enabled: false });
+    assert.ok(!(await api('vehicles')).some((row) => row.id === id));
     assert.equal((await get('fleet?id=' + id))[0].status, 'published');
-    await post('locations', { ...location, ...managed, status: 'active', accepts: 'yes', revision: 1 });
+    assert.ok(!(await api('admin/ops/bookings')).choices.city.some(({ id }) => id === 'Chennai'));
+    assert.deepEqual(await api('postal-lookup?pin=600001'), { state: 'Tamil Nadu' });
+    await post('locations', { ...location, name: 'chennai', status: 'active' }, 409);
+    await post('locations', { action: 'set_enabled', id: managed.id, revision: managed.revision + 1, enabled: true });
+    assert.ok((await api('vehicles')).some((row) => row.id === id));
     const owner = (await get('owners'))[0];
     assert.ok(owner.reference.startsWith('MOV-OWN-'));
     assert.equal((await get('enquiries?city=Chennai&source=vehicle')).length, 1);
@@ -461,8 +475,8 @@ export async function exercise(t, api, id, enquiry, photo, origin) {
       const block = await post('calendar', {
         ...body,
         action: 'block',
-        start: '2099-12-16',
-        end: '2099-12-16',
+        start: '2099-12-18',
+        end: '2099-12-18',
         reason: 'Busy',
         kind: 'maintenance',
       });

@@ -132,6 +132,6 @@ test('Two Neon admins confirm overlapping bookings on separate backends', async 
   );
   assert.deepEqual(rows.map((r) => r.status).sort(), ['confirmed', 'draft']);
   const days = await q('SELECT operation FROM moveon.reserved_days WHERE listing_id=$1', listing_id);
-  assert.equal(days.length, 2);
+  assert.equal(days.length, 8);
   assert.ok(days.every((d) => d.operation === rows.find((r) => r.status === 'confirmed').id));
 });

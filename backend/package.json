@@ -9,16 +9,20 @@
     "cleanup": "node cleanup.mjs",
     "reminders": "node reminders.mjs",
     "migrate": "node --env-file-if-exists=.env.local ../database/migrate.mjs",
-    "test": "node --test tests/phase1.test.mjs tests/phase2.test.mjs tests/phase5.test.mjs tests/dashboard.test.mjs tests/dashboard-completion.test.mjs",
+    "verify:cloud": "node --env-file=.env.local verify-cloud.mjs",
+    "test:supabase": "node --env-file=.env.local --test tests/supabase.test.mjs",
+    "test": "node --test tests/admin-export.test.mjs tests/phase1.test.mjs tests/phase2.test.mjs tests/phase5.test.mjs tests/dashboard.test.mjs tests/dashboard-completion.test.mjs tests/google-auth.test.mjs tests/partner.test.mjs tests/customer-checkout.test.mjs",
     "test:neon:concurrency": "node --env-file-if-exists=.env.local --test tests/neon-concurrency.test.mjs",
     "test:neon": "node --env-file-if-exists=.env.local --test tests/neon.test.mjs"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.6.3",
-    "pg": "^8.23.1"
+    "@electric-sql/pglite": "^0.6.3"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1197.0",
+    "mvm": "file:..",
     "pdf-lib": "^1.17.1",
+    "pg": "^8.23.1",
     "sharp": "^0.35.6"
   }
 }

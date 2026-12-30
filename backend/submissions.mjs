@@ -2,7 +2,9 @@ import { directory, listingRules } from './directory.mjs';
 import { timingSafeEqual } from 'node:crypto';
 import { getCitiesOfState } from '@countrystatecity/countries-browser';
 import { POPULAR_CITIES } from '../shared/citiesData.ts';
-import { consentKeys, validateSubmission } from '../shared/listingValidation.ts';
+import { consentKeys, registrationVehicleFields, validateSubmission } from '../shared/listingValidation.ts';
+import { today } from '../shared/enquiries.ts';
+import { postalLookup } from './postal-lookup.mjs';
 import { hash, session, isUuid } from './uploads.mjs';
 import { ensure, RequestError } from './errors.mjs';
 
@@ -48,6 +50,7 @@ function only(input, columns) {
 }
 
 function validate(data, cities, custom = {}) {
+  if (data?.vehicle) data.vehicle.deposit_paise = 0;
   const rules = {
     supportedLocation: (city, state = 'Tamil Nadu') =>
       state === 'Tamil Nadu' && cities.has(city.toLowerCase()),
@@ -56,7 +59,7 @@ function validate(data, cities, custom = {}) {
   };
   const errors = validateSubmission(data, rules);
   if (Object.keys(errors).length) throw new RequestError(422, 'Check the indicated fields.', errors);
-  only(data, ['owner', 'vehicle', 'rates', 'consents', 'photos', 'documents']);
+  only(data, ['owner', 'vehicle', 'rates', 'consents', 'photos', 'documents', 'submissionVersion']);
   const { owner, vehicle: v } = data;
   only(owner, ownerColumns);
   only(v, vehicleColumns);
@@ -157,14 +160,46 @@ export async function cityDirectory() {
   );
   return cities;
 }
-export async function createSubmit(db, challenge, cities = undefined) {
+const registrationDefaults = {
+  deposit_paise: 0, min_duration: 1, min_unit: 'days', negotiable: false,
+  delivery_charge: 'unavailable', taxes: 'unconfirmed', business_use: true,
+  delivery: false, pickup: true, availability: 'from_date', power_sources: [],
+};
+
+export function registrationVehicle(data, prior = registrationDefaults) {
+  return {
+    ...prior,
+    ...data.vehicle,
+    city: data.owner.city,
+    pin: data.owner.pin,
+    pickup_address: data.owner.address,
+    event_use: data.vehicle.preferred_periods.includes('event'),
+    availability: 'from_date',
+  };
+}
+
+export async function createSubmit(db, challenge, cities = undefined, lookup = postalLookup) {
   cities ??= await cityDirectory();
-  return async function submit(token, key, { data, turnstile }, draft) {
+  return async function submit(token, key, { data, turnstile }, draft, beforeInsert) {
     ensure(isUuid(key), 400, 'A valid idempotency key is required.');
-    await session(db, token, true);
+    const initial = await session(db, token, true);
     const dir = await directory(db);
-    validate(data, cities, listingRules(dir, cities));
-    await challenge(turnstile);
+    ensure(data?.submissionVersion === undefined || data.submissionVersion === 2, 422);
+    const simplified = data?.submissionVersion === 2;
+    const rules = listingRules(dir, cities);
+    if (simplified) {
+      only(data.vehicle, registrationVehicleFields);
+      if (!initial.listing_id) {
+        ensure(typeof data.owner?.pin === 'string' && /^[1-9]\d{5}$/.test(data.owner.pin), 422, 'A six-digit PIN code is required.');
+        const location = await lookup(data.owner.pin);
+        ensure(data.owner.state === location.state, 422, 'The state must match the PIN code.');
+      }
+    }
+    validate(data, cities, {
+      ...rules, simplified, indianMobile: !initial.listing_id,
+      earliestAvailability: simplified && !initial.listing_id ? today() : undefined,
+    });
+    await challenge(turnstile, 'submit_listing');
     const digest = fingerprint(data);
     return db.transaction(async (tx) => {
       const active = await session(tx, token, true);
@@ -193,16 +228,22 @@ export async function createSubmit(db, challenge, cities = undefined) {
           [draft.admin],
         );
       }
+      await beforeInsert?.(tx, active.id);
       const owner = await insert(tx, 'owners', ownerColumns, data.owner);
-      const listing = await insert(tx, 'listings', [...vehicleColumns, 'owner_id', 'idempotency_key'], {
-        ...data.vehicle,
+      const listing = await insert(tx, 'listings', [...vehicleColumns, 'owner_id', 'idempotency_key', 'submission_version'], {
+        ...(simplified ? registrationVehicle(data) : data.vehicle),
         owner_id: owner.id,
         idempotency_key: key,
+        submission_version: simplified ? 2 : 1,
       });
       if (draft)
         await tx.query(
-          "UPDATE moveon.operations SET status='submitted',listing_id=$2,revision=revision+1 WHERE id=$1",
-          [draft.id, listing.id],
+          `UPDATE moveon.operations SET status='submitted',listing_id=$2,revision=revision+1,
+           data=(data-'registration_seed') || $3::jsonb WHERE id=$1`,
+          [draft.id, listing.id, JSON.stringify({
+            name: data.vehicle.title, category: data.vehicle.category,
+            city: simplified ? data.owner.city : data.vehicle.city,
+          })],
         );
       for (const [period, amount] of Object.entries(data.rates)) {
         await tx.query(

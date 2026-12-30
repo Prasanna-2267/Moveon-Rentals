@@ -1,4 +1,3 @@
-import { useDirectory } from '../services/directory';
 import { choices } from '../../../shared/enquiries';
 import { EnquiryForm } from '../components/EnquiryForm';
 import { useState } from 'react';
@@ -22,17 +21,10 @@ const EVENT_CATEGORIES = [
 ];
 
 export function RentForEventsPage() {
-  const { selectedCity, selectedState } = useLocationContext();
+  const { selectedCity, selectedState, serviceCities, locationsLoading } = useLocationContext();
   const [cityDraft, setCityDraft] = useState<{ base: string; value: string } | null>(null);
 
-  const dir = useDirectory();
-  const activeManaged = (dir?.cities || []).filter((c) => c.active).map((c) => c.name);
-  const chennaiDisabled = dir?.cities.some((c) => c.name.toLowerCase() === 'chennai' && !c.active);
-  const cities = activeManaged.length
-    ? chennaiDisabled || activeManaged.some((c) => c.toLowerCase() === 'chennai')
-      ? activeManaged
-      : ['Chennai', ...activeManaged]
-    : ['Chennai'];
+  const cities = serviceCities.map((city) => city.name);
   const fallbackCity = cities.includes(selectedCity) ? selectedCity : cities[0];
   const eventCity =
     cityDraft?.base === selectedCity && cities.includes(cityDraft.value) ? cityDraft.value : fallbackCity;
@@ -55,7 +47,7 @@ export function RentForEventsPage() {
                 <span className="material-symbols-outlined text-title-md" aria-hidden="true">
                   celebration
                 </span>
-                Curated Event Fleets · {selectedCity}
+                Curated Event Fleets{selectedCity ? ` · ${selectedCity}` : ''}
               </span>
               <h1
                 className="font-headline text-display-lg-mobile lg:text-display-lg text-on-surface text-balance"
@@ -145,7 +137,7 @@ export function RentForEventsPage() {
               Share your event details and we will match you with available trucks, carts, or trailers.
             </p>
 
-            <EnquiryForm
+            {cities.length ? <EnquiryForm
               id="event-form"
               source="event"
               label="Find Event Rentals"
@@ -265,7 +257,11 @@ export function RentForEventsPage() {
                   className="w-full px-3.5 py-2.5 rounded-DEFAULT border border-outline-variant text-body-md focus:border-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                 />
               </label>
-            </EnquiryForm>
+            </EnquiryForm> : (
+              <p className="text-sm text-on-surface-variant">
+                {locationsLoading ? 'Loading service cities…' : 'Event rentals are unavailable right now.'}
+              </p>
+            )}
           </div>
         </section>
       </main>

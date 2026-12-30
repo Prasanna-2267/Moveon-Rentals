@@ -7,9 +7,11 @@ import {
   parsePaise,
   periods,
   preferences,
+  registrationConditions,
   sources,
   units,
 } from '../../../../shared/listingValidation';
+import { today } from '../../../../shared/enquiries';
 
 export type Answers = Record<string, string | string[]>;
 export const steps = [
@@ -31,7 +33,7 @@ export const headings = [
 export const consentLabels: Record<string, string> = {
   terms: 'I accept the Terms & Conditions.',
   privacy: 'I acknowledge the Privacy Policy.',
-  accuracy_authority: 'The information is accurate and I have authority to list this vehicle.',
+  accuracy_authority: 'I confirm that all the information I’ve submitted is true to the best of my knowledge. I take responsibility for it and confirm that I have authority to list this vehicle.',
   contact: 'Moveon may contact me about this listing.',
 };
 const labels: Record<string, string> = {
@@ -62,6 +64,9 @@ const labels: Record<string, string> = {
   extinguisher: 'Fire extinguisher',
   first_aid: 'First-aid kit',
   identity: 'Owner identity proof',
+  masked_aadhaar: 'Masked Aadhaar',
+  pan: 'PAN',
+  passport: 'Passport',
   ownership: 'Ownership proof',
   rc: 'Vehicle RC',
   business: 'Business registration',
@@ -70,11 +75,13 @@ const labels: Record<string, string> = {
   other: 'Other supporting document',
 };
 export function caption(value: string) {
-  return labels[value] ?? (value.charAt(0).toUpperCase() + value.slice(1)).replaceAll('_', ' ');
+  return Object.hasOwn(labels, value)
+    ? labels[value]
+    : (value.charAt(0).toUpperCase() + value.slice(1)).replaceAll('_', ' ');
 }
 
 type Control =
-  'text' | 'tel' | 'email' | 'number' | 'money' | 'date' | 'yesno' | 'multi' | 'select' | 'area' | 'city';
+  'text' | 'tel' | 'email' | 'number' | 'measurement' | 'money' | 'date' | 'yesno' | 'multi' | 'select' | 'area' | 'city';
 export interface Field {
   path: string;
   label: string;
@@ -82,6 +89,9 @@ export interface Field {
   options?: string[];
   optional?: boolean;
   hint?: string;
+  locked?: boolean;
+  min?: string;
+  indianMobile?: boolean;
 }
 export interface Section {
   title: string;
@@ -132,10 +142,10 @@ export function sections(
         'Only the Moveon team will see your contact details.',
       ),
       section('Owner address', [
-        f('owner.address', 'Address / locality'),
+        f('owner.pin', 'PIN code', 'text', undefined, false, 'e.g. 600034'),
         select('owner.state', 'State', states),
         f('owner.city', 'City', 'city', cities),
-        f('owner.pin', 'PIN code'),
+        f('owner.address', 'Street address', 'area', undefined, false, 'Door or building number, street and locality'),
       ]),
     ],
     [
@@ -163,11 +173,11 @@ export function sections(
         'Keep phone numbers, registration and addresses out of public text.',
       ),
       section('Size & layout', [
-        num('length', 'Length'),
-        num('width', 'Width'),
-        num('height', 'Height'),
+        f('length', 'Length', 'measurement'),
+        f('width', 'Width', 'measurement'),
+        f('height', 'Height', 'measurement'),
         select('dimension_unit', 'Measurement unit', allowed.dimension_unit),
-        num('weight_kg', 'Weight (kg)', true),
+        f('weight_kg', 'Weight (kg)', 'measurement', undefined, true),
         select('seating', 'Customer seating', ['yes', 'no'], true),
         ...(v('seating') === 'yes' ? [notes('seating_description', 'Seating details')] : []),
         notes('interior_layout', 'Interior layout'),
@@ -223,7 +233,6 @@ export function sections(
         'Offer at least one numeric rate. An event quote alone is not enough.',
       ),
       section('Rental conditions', [
-        cash('deposit_paise', 'Security deposit'),
         yes('negotiable', 'Price negotiable?'),
         num('min_duration', 'Minimum duration'),
         select('min_unit', 'Minimum unit', units),
@@ -234,9 +243,9 @@ export function sections(
         notes('other_charges', 'Other charges'),
       ]),
       section('Location & availability', [
-        f('city', 'Vehicle city', 'city', cities),
-        f('pin', 'Vehicle PIN code'),
-        f('pickup_address', 'Pickup locality / address (private)', 'area'),
+        f('pin', 'Pickup PIN code', 'text', undefined, false, 'e.g. 600034'),
+        f('city', 'Pickup city', 'city', cities),
+        f('pickup_address', 'Pickup address (private)', 'area', undefined, false, 'Door or building number, street and locality'),
         select('availability', 'Availability', allowed.availability),
         ...(v('availability') === 'from_date' ? [f('available_from', 'Available from', 'date')] : []),
         f('preferred_periods', 'Preferred rental types', 'multi', periods),
@@ -287,17 +296,77 @@ export function answersWithDefaults(raw: Answers) {
   return a;
 }
 
-export function normalize(fields: Field[], a: Answers) {
+export function registrationAnswers(raw: Answers) {
+  const a: Answers = { 'owner.mobile': '+91', 'owner.whatsapp': '+91', ...raw };
+  if (a.same === 'yes') a['owner.whatsapp'] = a['owner.mobile'];
+  if (!Object.hasOwn(a, 'registration_periods')) {
+    a['vehicle.preferred_periods'] = periods.filter((period) => typeof a['rates.' + period] === 'string'
+      && (period !== 'event' || a.quote !== 'yes'));
+  }
+  if (!Object.hasOwn(a, 'vehicle.available_from') && a['vehicle.availability'] === 'now') a['vehicle.available_from'] = today();
+  return a;
+}
+
+export function registrationSections(a: Answers, cities: string[], currentYear: number, categories?: string[], included?: string[], earliestAvailability?: string): Section[][] {
+  const [owner, vehicle, [equipmentSection]] = sections(a, cities, categories, included);
+  const savedYear = Number(a['vehicle.manufacture_year']);
+  const years = Array.from({ length: currentYear - 1900 + 1 }, (_, index) => String(currentYear - index));
+  if (Number.isInteger(savedYear) && savedYear > 0 && savedYear < 1900) years.push(String(savedYear));
+  const removed = new Set([
+    'style', 'make_model', 'ownership', 'registration_applicable', 'registration_number',
+    'operational', 'operational_explanation', 'seating', 'seating_description', 'interior_layout',
+    'restrictions', 'equipment_condition', 'equipment_notes',
+  ]);
+  const clean = (section: Section): Section => ({
+    ...section,
+    fields: section.fields.filter((field) => !removed.has(field.path.split('.')[1])).map((field) => {
+      if (field.path === 'vehicle.condition') return { ...field, options: registrationConditions };
+      if (field.path === 'vehicle.manufacture_year') return { ...field, type: 'select', options: years, optional: false };
+      if (field.path === 'owner.state')
+        return { ...field, type: 'text', locked: true, hint: 'Filled from PIN code' };
+      if (field.path === 'owner.city') return { ...field, locked: !a['owner.state'] };
+      if (field.path === 'owner.pin') return { ...field, hint: 'Six digits' };
+      if (field.type === 'tel') return { ...field, indianMobile: true };
+      return field;
+    }),
+  });
+  const selected = a['vehicle.preferred_periods'];
+  return [
+    owner.map(clean),
+    vehicle.map(clean),
+    [clean({ ...equipmentSection, title: 'Kitchen equipment' })],
+    [
+      {
+        title: 'Rental types and prices',
+        hint: 'Select each rental type you offer and add the price you want to receive in INR.',
+        fields: [
+          { path: 'vehicle.preferred_periods', label: 'Preferred rental types', type: 'multi', options: periods },
+          ...periods.filter((p) => selected?.includes(p)).map((p): Field => ({
+            path: 'rates.' + p, label: caption(p) + ' rate', type: 'money',
+          })),
+        ],
+      },
+      {
+        title: 'Availability',
+        fields: [{ path: 'vehicle.available_from', label: 'Available from', type: 'date', min: earliestAvailability }],
+      },
+    ],
+    [],
+    [],
+  ];
+}
+
+export function normalize(fields: Field[], a: Answers, simplified = false) {
   const groups: Record<string, Record<string, unknown>> = {
     owner: {},
-    vehicle: { power_sources: [], equipment: [] },
+    vehicle: simplified ? { equipment: [] } : { power_sources: [], equipment: [] },
     rates: {},
     consents: {},
   };
   for (const f of fields) {
     const [group, key] = f.path.split('.');
     const raw = a[f.path];
-    if (f.path === 'rates.event' && a.quote === 'yes') {
+    if (!simplified && f.path === 'rates.event' && a.quote === 'yes') {
       groups.rates.event = 'quote';
       continue;
     }
@@ -305,8 +374,13 @@ export function normalize(fields: Field[], a: Answers) {
     let value: unknown = raw;
     if (typeof raw === 'string') {
       value = raw.trim();
-      if (f.type === 'tel') value = raw.replace(/[\s()-]/g, '');
-      if (f.type === 'number') value = Number(raw);
+      if (f.type === 'tel') {
+        const phone = raw.replace(/[\s()-]/g, '');
+        value = simplified && /^\d{10}$/.test(phone) ? '+91' + phone : phone;
+      }
+      if (f.type === 'number' || f.type === 'measurement' || f.path === 'vehicle.manufacture_year') {
+        value = Number(raw);
+      }
       if (f.type === 'money') value = parsePaise(raw) ?? -1;
       if (f.type === 'yesno' || key === 'seating') value = raw === 'yes';
     }
@@ -317,10 +391,11 @@ export function normalize(fields: Field[], a: Answers) {
   return groups;
 }
 
-export function prefill(edit: import('../../services/listingService').Correction) {
+type Registration = import('../../services/listingService').Correction;
+export function prefill(edit: Pick<Registration, 'vehicle' | 'rates'> & Partial<Pick<Registration, 'owner'>>) {
   const answers: Answers = {};
   for (const group of ['owner', 'vehicle', 'rates'] as const) {
-    for (const [name, value] of Object.entries(edit[group])) {
+    for (const [name, value] of Object.entries(edit[group] ?? {})) {
       const path = group + '.' + name;
       if (path === 'rates.event' && value === 'quote') answers.quote = 'yes';
       else if (Array.isArray(value)) answers[path] = value;

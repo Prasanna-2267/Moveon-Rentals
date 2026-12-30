@@ -15,7 +15,9 @@ import { VehicleCard } from '../components/VehicleCard';
 import { VehicleCardSkeleton } from '../components/VehicleCardSkeleton';
 import { getCityRecommendation } from '../../../shared/citiesData';
 import { useCatalogue } from '../services/catalogue';
-import { useLocationContext } from '../context/locationContextStore';
+import { useLocationContext, useLocationPicker } from '../context/locationContextStore';
+import { CityLandmarkIcon } from '../components/icons/CityLandmarkIcons';
+import { readDemoProfile } from '../services/demoCheckout';
 import { fetchCityMarketplaceData, type CityMarketplaceResult } from '../services/locationService';
 
 const TRUST_FEATURES = [
@@ -203,19 +205,20 @@ function TruckIcon() {
 }
 
 function HeroNavigation() {
-  const { selectedCity, openLocationModal } = useLocationContext();
+  const { label, icon, openLocationModal } = useLocationPicker();
+  const signedIn = Boolean(readDemoProfile());
   return (
     <header>
       <MobileNavigation activeSection="home" />
       <div className="hero-nav">
         <div className="hero-brand">
           <Link to="/"><img src="/images/moveon_logo_dark.png" alt="Moveon Motors" /></Link>
-          <button type="button" aria-label={`Change selected city (currently ${selectedCity})`}
+          <button type="button" aria-label={label ? `Change selected city (currently ${label})` : 'Choose a city'}
             onClick={openLocationModal}>
-            <svg viewBox="0 0 24 24" aria-hidden="true">
+            {icon ? <CityLandmarkIcon landmarkId={icon} active className="size-5 shrink-0" /> : <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z" /><circle cx="12" cy="10" r="3"/>
-            </svg>
-            <span className="truncate">{selectedCity}</span>
+            </svg>}
+            <span className="truncate">{label || 'Choose city'}</span>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
           </button>
         </div>
@@ -241,8 +244,8 @@ function HeroNavigation() {
           <div className="hero-account">
             <Link to="/list-vehicle">List Your Vehicle</Link>
             <div className="hero-group">
-              <Link to="/register">Get Started<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7" /></svg></Link>
-              <Link className="hero-extra" to="/login">Sign In</Link>
+              <Link to={signedIn ? '/my-rentals' : '/register'}>{signedIn ? 'My Rentals' : 'Get Started'}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7" /></svg></Link>
+              {!signedIn && <Link className="hero-extra" to="/login">Sign In</Link>}
             </div>
           </div>
         </nav>
@@ -368,8 +371,8 @@ export function HomePage() {
             className="font-headline text-display-lg-mobile lg:text-display-lg text-white text-balance mt-2.5"
             data-design-text-token="display-lg"
           >
-            Launch &amp; Grow Your
-            <span className="block text-[#B8F58A] mt-0.5">Food Business</span>
+            Find. Rent. <br />
+            Launch Your <span className="text-lime-accent">Food Business</span>
           </h1>
 
           <p
@@ -616,7 +619,7 @@ export function HomePage() {
                   className="font-headline text-headline-lg-mobile lg:text-headline-lg text-on-surface"
                   data-design-text-token="headline-lg"
                 >
-                  Popular Food Vehicles in {selectedCity}
+                  Popular Food Vehicles{selectedCity && ` in ${selectedCity}`}
                 </h2>
                 {!hasExactCityMatches && featuredVehicles.length > 0 && (
                   <p className="text-body-md text-on-surface-variant mt-1.5" data-design-text-token="body-md">
@@ -663,7 +666,7 @@ export function HomePage() {
               </div>
             )}
 
-            <MarketInsights recommendation={{...recommendation,demandNote:dir?.cities.find(c=>c.name===selectedCity)?.description||recommendation.demandNote}} />
+            {selectedCity && <MarketInsights recommendation={{...recommendation,demandNote:dir?.cities.find(c=>c.name===selectedCity)?.description||recommendation.demandNote}} />}
           </div>
         </section>
 

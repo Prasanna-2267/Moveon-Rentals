@@ -1,6 +1,6 @@
 import { PoliciesPage } from './pages/PoliciesPage';
 import { CorrectionPage } from './pages/CorrectionPage';
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { LocationProvider } from './context/LocationContext';
 import { LocationModal } from './components/LocationModal';
@@ -12,8 +12,12 @@ import { ListVehiclePage } from './pages/ListVehiclePage';
 import { RentForEventsPage } from './pages/RentForEventsPage';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { LoginPage } from './pages/LoginPage';
+import { DemoCheckoutPage, DemoReceiptPage } from './pages/DemoCheckoutPage';
+import { MyRentalsPage } from './pages/MyRentalsPage';
 import { AboutPage } from './pages/AboutPage';
 import { ContactPage } from './pages/ContactPage';
+
+const PartnerDashboardPage = lazy(() => import('./pages/PartnerDashboardPage').then(({ PartnerDashboardPage }) => ({ default: PartnerDashboardPage })));
 
 const ROUTE_TITLES: Array<{ match: (path: string) => boolean; title: string }> = [
   { match: (p) => p === '/', title: 'Moveon — Food Truck Rentals Marketplace | Rent. Launch. Grow.' },
@@ -22,12 +26,15 @@ const ROUTE_TITLES: Array<{ match: (path: string) => boolean; title: string }> =
   { match: (p) => p.startsWith('/forgot-password'), title: 'Reset Password — Moveon Motors' },
   { match: (p) => p.startsWith('/browse'), title: 'Browse All Rentals — Moveon Food Truck Marketplace' },
   { match: (p) => p.startsWith('/vehicles'), title: 'Vehicle Details | Moveon' },
+  { match: (p) => p.startsWith('/checkout/demo'), title: 'Demo Checkout | Moveon Motors' },
+  { match: (p) => p === '/my-rentals', title: 'My Rentals | Moveon Motors' },
   { match: (p) => p.startsWith('/list-vehicle'), title: 'List Your Vehicle — Moveon Food Truck Marketplace' },
   { match: (p) => p.startsWith('/events'), title: 'Rent for Events — Moveon Food Truck Marketplace' },
   { match: (p) => p.startsWith('/about'), title: 'About Moveon Motors — Rentals & Custom Builds' },
   { match: (p) => p.startsWith('/policies'), title: 'Listing and enquiry policies | Moveon Motors' },
   { match: (p) => p.startsWith('/contact'), title: 'Contact Moveon Motors' },
   { match: (p) => p.startsWith('/admin'), title: 'Moveon Admin Dashboard — Marketplace Operations' },
+  { match: (p) => p === '/partner' || p === '/portal', title: 'Partner Portal | Moveon Motors' },
 ];
 
 function ScrollAndTitleManager() {
@@ -64,6 +71,9 @@ export function App() {
           <Route path="/forgot-password" element={<LoginPage defaultMode="forgot" />} />
           <Route path="/browse" element={<BrowseRentalsPage />} />
           <Route path="/vehicles/:id" element={<VehicleDetailsPage />} />
+          <Route path="/checkout/demo" element={<DemoCheckoutPage />} />
+          <Route path="/checkout/demo/confirmation" element={<DemoReceiptPage />} />
+          <Route path="/my-rentals" element={<MyRentalsPage />} />
           <Route
             path="/list-vehicle/edit/:id"
             element={import.meta.env.DEV ? <CorrectionPage /> : (
@@ -75,6 +85,11 @@ export function App() {
           <Route path="/about" element={<AboutPage />} />
           <Route path="/policies" element={<PoliciesPage />} />
           <Route path="/contact" element={<ContactPage />} />
+          {['/partner', '/portal'].map((path) => (
+            <Route key={path} path={path} element={<Suspense fallback={<main role="status" className="p-6 text-sm text-slate-600">Loading partner portal…</main>}>
+              <PartnerDashboardPage />
+            </Suspense>} />
+          ))}
           <Route path="/admin" element={import.meta.env.DEV ? <AdminDashboardPage /> : <Navigate to="/" replace />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

@@ -1,0 +1,59 @@
+.lv-calendar [data-date-control] {
+  border-color: var(--line, #dfe4df);
+}
+.lv-calendar button:hover {
+  text-decoration: none;
+}
+.lv-calendar :is([aria-label='Open calendar'], [aria-label='Clear date']):hover {
+  background: var(--mint, #edf6ef);
+}
+.lv-calendar [data-date-control]:is(:focus-within, [data-open]) {
+  border-color: #174c3c;
+  box-shadow: 0 0 0 3px rgb(23 76 60 / 12%);
+}
+.lv-calendar [data-date-control][data-invalid] {
+  border-color: #b33f2e;
+}
+.lv-calendar [data-date-value='placeholder'] {
+  color: #68746d;
+}
+.lv-calendar [data-date-value='selected'] {
+  color: #202522;
+}
+.lv-calendar svg {
+  color: #174c3c;
+}
+.lv-calendar-panel {
+  --calendar-green: #174c3c;
+  --calendar-soft: #edf6ef;
+  border-color: #dfe4df;
+  border-radius: 14px;
+  color: #202522;
+  font-family: "Plus Jakarta Sans", sans-serif;
+  box-shadow: 0 12px 32px rgb(23 76 60 / 15%);
+}
+.lv-calendar-panel button:not(:disabled):hover,
+.lv-calendar-panel button[data-date-today] {
+  background: var(--calendar-soft);
+  color: var(--calendar-green);
+}
+.lv-calendar-panel button[aria-current='date'] {
+  background: var(--calendar-soft);
+  color: var(--calendar-green);
+  --tw-ring-color: #b4cebf;
+}
+.lv-calendar-panel button[aria-pressed='true'],
+.lv-calendar-panel button[aria-pressed='true']:hover {
+  background: var(--calendar-green);
+  color: #fff;
+  --tw-ring-shadow: 0 0 #0000;
+}
+.lv-calendar-panel button:disabled {
+  color: #6f7b72;
+  opacity: .55;
+  cursor: default;
+}
+.lv-calendar-panel button:focus-visible {
+  outline: 2px solid var(--calendar-green);
+  outline-offset: 1px;
+}

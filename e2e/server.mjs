@@ -5,11 +5,18 @@ import { join } from 'node:path';
 import { createServer } from 'vite';
 import { startLocal } from '../backend/local.mjs';
 import { localAdminAuth } from '../backend/admin-auth.mjs';
+import { postalLookup } from '../backend/postal-lookup.mjs';
 
 const dataDir = mkdtempSync(join(tmpdir(), 'moveon-pw-data-'));
 const metaPath = join(tmpdir(), 'moveon-pw-meta.json');
 const auth = localAdminAuth();
-const api = await startLocal(dataDir, async () => {}, auth);
+const api = await startLocal(dataDir, async () => {}, auth, {
+  lookup: (pin) => postalLookup(pin, async () => Response.json([{
+    PostOffice: pin === '600089' ? [{ State: 'Tamil Nadu', District: 'Postal district outside the service directory' }]
+      : ['600001', '600032', '600034'].includes(pin)
+      ? [{ State: 'Tamil Nadu', District: 'Chennai' }] : null,
+  }])),
+});
 
 const proxy = { target: api.origin, changeOrigin: false };
 const vite = await createServer({

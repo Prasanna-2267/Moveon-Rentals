@@ -1,6 +1,23 @@
 # Moveon listing development
 
-**Verify migrations on Neon — pending.** See [pending setup](../docs/pending-setup.md). Submission, admin review and the published catalogue run locally. No cloud infrastructure is deployed.
+Submission, admin review, and the catalogue run in development with either local storage or Supabase and R2. See [pending setup](../docs/pending-setup.md) for production deployment work.
+
+## Supabase and R2 development
+
+Fill the Supabase and R2 fields in `backend/.env.local` using [the example](.env.example). Use the Supabase direct or Session pooler URI on port 5432 and the base R2 S3 endpoint. Keep the R2 bucket private. The backend serves published photos through the catalogue and checks admin permissions before serving documents or booking evidence.
+
+Run these commands from the repository root with Node 24. The Supabase test uses an empty development database and rolls back its schema and fixtures. The storage check creates and removes a few random test objects.
+
+```sh
+npm --prefix backend run verify:cloud
+npm --prefix backend run test:supabase
+npm run db:migrate -- --supabase
+npm run dev:cloud
+```
+
+For Docker, rebuild the development image, then use `docker compose run --rm web` before the verification or migration command. To open the cloud-backed app on port 5174, stop the local development container before running `docker compose run --rm --service-ports web npm run dev:cloud`.
+
+Cloud development starts with the records in Supabase and the objects in R2. Existing local records and files stay in PGlite and `.storage`. This development server uses the existing local authentication and test challenge setup.
 
 ## Run on Windows
 
@@ -33,6 +50,14 @@ npm --prefix backend test
 ```
 
 The default tests ignore Neon credentials. The Phase 1 suite uses fresh in-memory PGlite, loads the sorted PostgreSQL migrations from disk and rolls back the verification transaction. Phase 2 reopens a separate disk database and storage in a temporary test folder. Nothing is seeded in the application.
+
+## Partner portal
+
+Open [the partner portal](http://localhost:5174/partner). Add `http://localhost:5174/api/partner/auth/google/callback` to the existing Google OAuth web client's authorized redirect URIs and set `GOOGLE_PARTNER_REDIRECT_URI` in `backend/.env.local`. Owners sign in with the Gmail or managed Google Workspace email on their active, verified owner profile. In Admin → Owners, check the owner's email and set their Account verification to **Verified**. If more than one verified profile uses the same email, resolve the duplicate before signing in and assign vehicles to the correct owner profile.
+
+Partners can submit a PDF invoice for a completed booking. Staff with Owners, Finance, and Documents permissions can download and review it from **Owners → Partner invoices**. Invoice approval updates the portal status. Payouts follow the existing admin finance workflow and appear in the portal when recorded.
+
+The local backend applies migration 016 at startup. Before using the Supabase development backend, run `npm run db:migrate -- --supabase`. Invoice PDFs use the existing private local storage or R2 bucket.
 
 ## Permanent migrations
 
@@ -80,7 +105,7 @@ SELECT * FROM moveon.published_vehicles;
 
 Run `npm run dev:local` at the repository root. Use http://127.0.0.1:5174/list-vehicle to submit test data and /admin to review it. Enter a local name (2–32 letters, digits, underscores or hyphens) and the temporary code printed in the terminal. Keep that code private. Restarting invalidates admin sessions and document links. Listings and unexpired owner edit links persist. Use a private window and a different name to test conflicts.
 
-Open a request, start review and select the photos to approve. Inspect each document and check the text and photos for private information. Approve, save pricing and publish. Only photos selected at publication are copied. Check /browse and the vehicle page. Deactivate or archive and refresh the public page. Customer Enquiries opens the local inbox. Use synthetic data only.
+Open a request, start review and select the photos to approve. Inspect each document and check the text and photos for private information. Use **Save as draft** to pause review, then reopen the same submission from **Vehicle Listings → Saved drafts**. Approve, save pricing and publish. Only photos selected at publication are copied. Check /browse and the vehicle page. Deactivate or archive and refresh the public page. Use synthetic data only.
 
 ## Local corrections and retention
 
@@ -94,8 +119,22 @@ Stop the local server and any other process using the PGlite directory. From the
 
 ## Enquiries and rate review
 
+Use **Admin → Locations / Cities** to manage service coverage. Enabled cities appear in location selectors and can receive new rentals. **New Listings** separately controls owner registration in that city. Disabling a city removes its public vehicle listings from discovery and keeps existing admin records available under **All locations**. Migration `015_service_locations.sql` adds Chennai when it has no existing location setting.
+
 Use sample contact details at /contact, /events and on a published vehicle. A successful submission returns a MOV-ENQ reference. Search for it in Customer Enquiries in /admin. Open the record, change its status, add an internal note and refresh. A second admin working on an older revision should be asked to reload. A receipt does not book a vehicle.
 
 On an approved, published or inactive request, choose **Create rate correction link**. Copy the private URL into a separate browser profile and change an existing rate. Verify the notification, audit trail and review flag. The public price changes only after **Save pricing**. Check /policies for draft terms and privacy notices.
 
 The optional foundation.sam.json file describes an AWS budget notification, a software MFA admin pool, two private buckets and photo delivery through CloudFront. Required parameters are BudgetUSD, BillingEmail and FrontendOrigin. The billing email alert threshold is 80% of the supplied monthly budget. No application endpoint is included. Never deploy the local server or test adapters.
+
+## Razorpay rental payments
+
+Set `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and `RAZORPAY_WEBHOOK_SECRET` in `backend/.env.local`. Start with Razorpay Test Mode. Configure the matching dashboard webhook secret at the public HTTPS endpoint `/api/webhooks/razorpay` and subscribe to `payment_link.paid`, `payment_link.expired`, and `payment_link.cancelled`. Forward the original request body and signature header unchanged. A loopback-only Docker address cannot receive webhooks from Razorpay.
+
+After converting an enquiry to a booking, open **Confirm** and choose **Create Razorpay payment link**. Share the hosted link shown on the booking. The payment includes the outstanding rental balance and security deposit. The link lasts 30 minutes, with an additional five-minute reservation window for webhook delivery. Verified captures appear in **Payments & Finance → Payment Records**, with separate rental and deposit entries linked to the booking. If a capture cannot safely confirm the booking, the records show **Razorpay · needs review**. Use the booking ledger for refunds, owner settlements and other adjustments.
+
+New confirmed rentals block pickup for the three days before the start and drop-off for the three days after the end. These days are separate from the billed rental period. Previously confirmed reservations keep their existing dates.
+
+Use **Extend rental** on a confirmed or active booking when the customer keeps the same vehicle. The original reservation stays in place while the additional dates and revised drop-off buffer are held for payment. The signed payment event applies the new end date and adds the incremental rent to the ledger. A date change within an already-paid rental unit applies immediately when no additional rent is due.
+
+Customers with a test booking in **My Rentals** can also extend it themselves. The page shows the difference between the current and extended rent before creating a Razorpay Test Mode payment link. The updated dates appear in My Rentals after verified payment.

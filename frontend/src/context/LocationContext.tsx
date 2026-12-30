@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { DEFAULT_CITY, findPopularCityConfig, normalizeCitySelection } from '../../../shared/citiesData';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { DEFAULT_CITY, normalizeCitySelection } from '../../../shared/citiesData';
 import { findNearestIndianCity } from '../services/locationService';
+import { useDirectory } from '../services/directory';
 import { LocationContext, type SelectCityOptions } from './locationContextStore';
 
 const SELECTED_CITY_KEY = 'mvm_selected_city';
@@ -24,22 +26,6 @@ function writeStorage(key: string, value: string): void {
   }
 }
 
-function getInitialCity(): string {
-  const saved = readStorage(SELECTED_CITY_KEY);
-  if (saved && saved.trim().length > 0) {
-    return normalizeCitySelection(saved);
-  }
-  return DEFAULT_CITY;
-}
-
-function getInitialState(cityName: string): string {
-  const savedState = readStorage(SELECTED_STATE_KEY);
-  if (savedState && savedState.trim().length > 0) {
-    return savedState;
-  }
-  return findPopularCityConfig(cityName)?.state ?? '';
-}
-
 function getGeolocationErrorMessage(err: GeolocationPositionError): string {
   switch (err.code) {
     case err.PERMISSION_DENIED:
@@ -54,8 +40,19 @@ function getGeolocationErrorMessage(err: GeolocationPositionError): string {
 }
 
 export function LocationProvider({ children }: { children: ReactNode }) {
-  const [selectedCity, setSelectedCity] = useState<string>(getInitialCity);
-  const [selectedState, setSelectedState] = useState<string>(() => getInitialState(getInitialCity()));
+  const { pathname, search, hash } = useLocation();
+  const navigate = useNavigate();
+  const directory = useDirectory();
+  const locationsLoading = Boolean(import.meta.env.LOCAL_LISTING_API && !directory);
+  const serviceCities = useMemo(() => directory?.cities.filter((city) => city.active)
+    ?? (import.meta.env.LOCAL_LISTING_API ? [] : [{ name: DEFAULT_CITY, state: 'Tamil Nadu', accepts: 'yes' }]), [directory]);
+  const [preferredCity, setPreferredCity] = useState(() => readStorage(SELECTED_CITY_KEY) ?? '');
+  const findEnabledCity = useCallback((name: string) =>
+    serviceCities.find((city) => normalizeCitySelection(city.name).toLowerCase() === normalizeCitySelection(name).toLowerCase()),
+  [serviceCities]);
+  const selected = findEnabledCity(preferredCity) ?? findEnabledCity(DEFAULT_CITY) ?? serviceCities[0];
+  const selectedCity = selected?.name ?? '';
+  const selectedState = selected?.state ?? '';
   const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
   const [isDetectingLocation, setIsDetectingLocation] = useState(false);
   const [geoError, setGeoError] = useState<string | null>(null);
@@ -84,27 +81,32 @@ export function LocationProvider({ children }: { children: ReactNode }) {
 
   const applySelectedCity = useCallback(
     (cityName: string, options?: SelectCityOptions) => {
-      const normalized = normalizeCitySelection(cityName);
-      if (!normalized) return;
+      const city = findEnabledCity(cityName);
+      if (!city) return;
 
-      const popularMatch = findPopularCityConfig(normalized);
-      const nextState = options?.stateName ?? popularMatch?.state ?? '';
-
-      setSelectedCity(normalized);
-      setSelectedState(nextState);
-      writeStorage(SELECTED_CITY_KEY, normalized);
-      writeStorage(SELECTED_STATE_KEY, nextState);
+      setPreferredCity(city.name);
+      writeStorage(SELECTED_CITY_KEY, city.name);
+      writeStorage(SELECTED_STATE_KEY, city.state);
       setGeoError(null);
+
+      if (pathname === '/browse') {
+        const params = new URLSearchParams(search);
+        if (params.has('location')) {
+          params.delete('location');
+          void navigate({ pathname, search: params.toString(), hash }, { replace: true });
+        }
+      }
 
       if (options?.showLoader !== false) {
         triggerTruckLoader();
       }
     },
-    [triggerTruckLoader],
+    [findEnabledCity, hash, navigate, pathname, search, triggerTruckLoader],
   );
 
   // Automatic geolocation permission request ONLY on first visit (never repeats once prompted)
   useEffect(() => {
+    if (locationsLoading || !serviceCities.length) return;
     const alreadyPrompted = readStorage(GEO_PROMPTED_KEY);
     if (alreadyPrompted === 'true') return;
 
@@ -125,11 +127,11 @@ export function LocationProvider({ children }: { children: ReactNode }) {
             position.coords.latitude,
             position.coords.longitude,
           );
-          if (!cancelled && detected.city) {
-            setSelectedCity(detected.city);
-            setSelectedState(detected.stateName);
-            writeStorage(SELECTED_CITY_KEY, detected.city);
-            writeStorage(SELECTED_STATE_KEY, detected.stateName);
+          const city = findEnabledCity(detected.city);
+          if (!cancelled && city && !readStorage(SELECTED_CITY_KEY)) {
+            setPreferredCity(city.name);
+            writeStorage(SELECTED_CITY_KEY, city.name);
+            writeStorage(SELECTED_STATE_KEY, city.state);
           }
         } catch {
           // Preserve default Chennai on error
@@ -144,7 +146,7 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [locationsLoading, serviceCities.length, findEnabledCity]);
 
   const detectUserLocation = useCallback(async () => {
     writeStorage(GEO_PROMPTED_KEY, 'true');
@@ -170,7 +172,11 @@ export function LocationProvider({ children }: { children: ReactNode }) {
         position.coords.latitude,
         position.coords.longitude,
       );
-      applySelectedCity(resolved.city, { stateName: resolved.stateName, showLoader: true });
+      if (!findEnabledCity(resolved.city)) {
+        setGeoError('Moveon does not serve your detected city. Choose a service city below.');
+        return;
+      }
+      applySelectedCity(resolved.city);
       setIsLocationModalOpen(false);
     } catch (err) {
       if (err && typeof err === 'object' && 'code' in err) {
@@ -181,7 +187,7 @@ export function LocationProvider({ children }: { children: ReactNode }) {
     } finally {
       setIsDetectingLocation(false);
     }
-  }, [applySelectedCity]);
+  }, [applySelectedCity, findEnabledCity]);
 
   const openLocationModal = useCallback(() => {
     setGeoError(null);
@@ -199,6 +205,8 @@ export function LocationProvider({ children }: { children: ReactNode }) {
   return (
     <LocationContext.Provider
       value={{
+        serviceCities,
+        locationsLoading,
         selectedCity,
         selectedState,
         selectCity: applySelectedCity,

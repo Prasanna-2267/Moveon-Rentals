@@ -21,8 +21,9 @@ export async function session(db, token, allowSubmitted = false) {
 }
 
 export function createUploads(db, storage, challenge) {
-  async function begin(token) {
-    await challenge(token);
+  async function begin(token, beforeCreate) {
+    await challenge(token, 'upload_session');
+    await beforeCreate?.();
     const value = secret();
     await db.query(
       `INSERT INTO moveon.upload_sessions(token_hash,expires_at)
